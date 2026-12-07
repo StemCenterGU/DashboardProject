@@ -7,10 +7,10 @@ import { supabase } from "@/lib/supabase"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
-import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card"
 import { Alert, AlertDescription } from "@/components/ui/alert"
-import { Loader2, MailCheck } from "lucide-react"
+import { AlertCircle, ArrowRight, Loader2, MailCheck } from "lucide-react"
 import { AuthShell } from "@/components/auth/auth-shell"
+import { PasswordInput } from "@/components/auth/password-input"
 import { AuthDivider, GoogleSignInButton } from "@/components/auth/google-sign-in-button"
 
 export default function RegisterPage() {
@@ -101,117 +101,131 @@ export default function RegisterPage() {
 
   if (checkEmail) {
     return (
-      <AuthShell>
-        <Card>
-          <CardHeader className="space-y-2 text-center">
-            <MailCheck className="mx-auto h-10 w-10 text-primary" />
-            <CardTitle className="text-xl font-semibold">Check your email</CardTitle>
-            <CardDescription>
-              We sent a confirmation link to <span className="font-medium text-foreground">{formData.email.trim()}</span>.
-              Open it to finish creating your account.
-            </CardDescription>
-          </CardHeader>
-          <CardFooter>
-            <Button asChild variant="outline" className="w-full">
-              <Link href="/login">Back to sign in</Link>
-            </Button>
-          </CardFooter>
-        </Card>
+      <AuthShell
+        title="Check your email"
+        icon={
+          <span className="flex h-14 w-14 items-center justify-center rounded-full bg-brand-50">
+            <MailCheck className="h-7 w-7 text-primary" aria-hidden />
+          </span>
+        }
+        description={
+          <>
+            We sent a confirmation link to <span className="font-semibold text-foreground">{formData.email.trim()}</span>.
+            Open it to finish creating your account.
+          </>
+        }
+      >
+        <div className="space-y-4">
+          <Button asChild className="h-12 w-full text-base font-semibold">
+            <Link href="/login">Back to sign in</Link>
+          </Button>
+          <p className="text-center text-base text-stone-700">
+            Didn&apos;t get it? Check your spam folder, or wait a minute and try again.
+          </p>
+        </div>
       </AuthShell>
     )
   }
 
   return (
-    <AuthShell>
-      <Card>
-        <CardHeader className="space-y-1">
-          <CardTitle className="text-2xl font-semibold">Create an account</CardTitle>
-          <CardDescription>Book tutoring sessions at the STEM Center.</CardDescription>
-        </CardHeader>
-        <form onSubmit={handleRegister}>
-          <CardContent className="space-y-4">
-            {error && (
-              <Alert variant="destructive">
-                <AlertDescription>{error}</AlertDescription>
-              </Alert>
-            )}
-            <GoogleSignInButton label="Sign up with Google" disabled={loading} onError={setError} />
-            <AuthDivider />
-            <div className="space-y-2">
-              <Label htmlFor="fullName">Full name</Label>
-              <Input
-                id="fullName"
-                type="text"
-                autoComplete="name"
-                placeholder="Jane Doe"
-                value={formData.fullName}
-                onChange={(e) => setFormData({ ...formData, fullName: e.target.value })}
-                required
-                maxLength={120}
-                disabled={loading}
-              />
-            </div>
-            <div className="space-y-2">
-              <Label htmlFor="email">Email</Label>
-              <Input
-                id="email"
-                type="email"
-                autoComplete="email"
-                placeholder="you@gannon.edu"
-                value={formData.email}
-                onChange={(e) => setFormData({ ...formData, email: e.target.value })}
-                required
-                disabled={loading}
-              />
-            </div>
-            <div className="space-y-2">
-              <Label htmlFor="password">Password</Label>
-              <Input
-                id="password"
-                type="password"
-                autoComplete="new-password"
-                placeholder="At least 8 characters"
-                value={formData.password}
-                onChange={(e) => setFormData({ ...formData, password: e.target.value })}
-                required
-                minLength={8}
-                disabled={loading}
-              />
-            </div>
-            <div className="space-y-2">
-              <Label htmlFor="confirmPassword">Confirm password</Label>
-              <Input
-                id="confirmPassword"
-                type="password"
-                autoComplete="new-password"
-                placeholder="Re-enter your password"
-                value={formData.confirmPassword}
-                onChange={(e) => setFormData({ ...formData, confirmPassword: e.target.value })}
-                required
-                disabled={loading}
-              />
-            </div>
-          </CardContent>
-          <CardFooter className="flex flex-col space-y-4">
-            <Button type="submit" className="w-full" disabled={loading}>
-              {loading ? (
-                <>
-                  <Loader2 className="h-4 w-4 animate-spin" />
-                  Creating account...
-                </>
-              ) : (
-                "Create account"
-              )}
-            </Button>
-            <p className="text-sm text-center text-muted-foreground">
-              Already have an account?{" "}
-              <Link href="/login" className="font-medium text-primary hover:underline">
-                Sign in
-              </Link>
-            </p>
-          </CardFooter>
-        </form>
-      </Card>
+    <AuthShell title="Create your account" description="Book one-on-one tutoring for your STEM courses.">
+      <form onSubmit={handleRegister} className="space-y-5">
+        {error && (
+          <Alert variant="destructive" role="alert">
+            <AlertCircle className="h-5 w-5" />
+            <AlertDescription className="text-base">{error}</AlertDescription>
+          </Alert>
+        )}
+
+        <GoogleSignInButton label="Sign up with Google" disabled={loading} onError={setError} />
+        <p className="-mt-2 text-center text-sm text-stone-600">Recommended for Gannon students and staff</p>
+        <AuthDivider />
+
+        <div className="space-y-2">
+          <Label htmlFor="fullName" className="text-base">Full name</Label>
+          <Input
+            id="fullName"
+            type="text"
+            autoComplete="name"
+            placeholder="Jane Doe"
+            value={formData.fullName}
+            onChange={(e) => setFormData({ ...formData, fullName: e.target.value })}
+            required
+            maxLength={120}
+            disabled={loading}
+            className="h-12 text-base"
+          />
+        </div>
+        <div className="space-y-2">
+          <Label htmlFor="email" className="text-base">Email</Label>
+          <Input
+            id="email"
+            type="email"
+            autoComplete="email"
+            inputMode="email"
+            placeholder="you@gannon.edu"
+            value={formData.email}
+            onChange={(e) => setFormData({ ...formData, email: e.target.value })}
+            required
+            disabled={loading}
+            className="h-12 text-base"
+          />
+        </div>
+        <div className="grid gap-5 sm:grid-cols-2">
+          <div className="space-y-2">
+            <Label htmlFor="password" className="text-base">Password</Label>
+            <PasswordInput
+              id="password"
+              autoComplete="new-password"
+              placeholder="8+ characters"
+              value={formData.password}
+              onChange={(e) => setFormData({ ...formData, password: e.target.value })}
+              required
+              minLength={8}
+              disabled={loading}
+              className="h-12 text-base"
+              aria-describedby="password-hint"
+            />
+          </div>
+          <div className="space-y-2">
+            <Label htmlFor="confirmPassword" className="text-base">Confirm password</Label>
+            <PasswordInput
+              id="confirmPassword"
+              autoComplete="new-password"
+              placeholder="Re-enter it"
+              value={formData.confirmPassword}
+              onChange={(e) => setFormData({ ...formData, confirmPassword: e.target.value })}
+              required
+              disabled={loading}
+              className="h-12 text-base"
+            />
+          </div>
+        </div>
+        <p id="password-hint" className="-mt-2 text-sm text-stone-600">
+          Use at least 8 characters.
+        </p>
+
+        <Button type="submit" className="h-12 w-full text-base font-semibold" disabled={loading}>
+          {loading ? (
+            <>
+              <Loader2 className="h-5 w-5 animate-spin" />
+              Creating account...
+            </>
+          ) : (
+            <>
+              Create account
+              <ArrowRight className="h-5 w-5" />
+            </>
+          )}
+        </Button>
+
+        <p className="pt-2 text-center text-base text-stone-700">
+          Already have an account?{" "}
+          <Link href="/login" className="font-semibold text-primary underline-offset-4 hover:underline">
+            Sign in
+          </Link>
+        </p>
+      </form>
     </AuthShell>
   )
 }

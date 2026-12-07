@@ -7,10 +7,10 @@ import { supabase } from "@/lib/supabase"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
-import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card"
 import { Alert, AlertDescription } from "@/components/ui/alert"
-import { Loader2, CheckCircle2 } from "lucide-react"
+import { AlertCircle, ArrowRight, CheckCircle2, Loader2 } from "lucide-react"
 import { AuthShell } from "@/components/auth/auth-shell"
+import { PasswordInput } from "@/components/auth/password-input"
 import { AuthDivider, GoogleSignInButton } from "@/components/auth/google-sign-in-button"
 
 // Messages for ?error= codes set by /auth/callback
@@ -85,88 +85,85 @@ function LoginForm() {
   }
 
   return (
-    <AuthShell>
-      <Card>
-        <CardHeader className="space-y-1">
-          <CardTitle className="text-2xl font-semibold">Sign in</CardTitle>
-          <CardDescription>Use your Gannon Google account or your email and password.</CardDescription>
-        </CardHeader>
-        <form onSubmit={handleLogin}>
-          <CardContent className="space-y-4">
-            {success && (
-              <Alert className="border-brand-200 bg-brand-50">
-                <CheckCircle2 className="h-4 w-4 text-brand-700" />
-                <AlertDescription className="text-brand-800">
-                  Account created. You can sign in now.
-                </AlertDescription>
-              </Alert>
-            )}
-            {error && (
-              <Alert variant="destructive">
-                <AlertDescription>{error}</AlertDescription>
-              </Alert>
-            )}
-            <GoogleSignInButton disabled={loading} onError={setError} />
-            <AuthDivider />
-            <div className="space-y-2">
-              <Label htmlFor="email">Email</Label>
-              <Input
-                id="email"
-                type="email"
-                autoComplete="email"
-                placeholder="you@gannon.edu"
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                required
-                disabled={loading}
-              />
-            </div>
-            <div className="space-y-2">
-              <Label htmlFor="password">Password</Label>
-              <Input
-                id="password"
-                type="password"
-                autoComplete="current-password"
-                placeholder="Enter your password"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                required
-                disabled={loading}
-              />
-            </div>
-          </CardContent>
-          <CardFooter className="flex flex-col space-y-4">
-            <Button type="submit" className="w-full" disabled={loading}>
-              {loading ? (
-                <>
-                  <Loader2 className="h-4 w-4 animate-spin" />
-                  Signing in...
-                </>
-              ) : (
-                "Sign in"
-              )}
-            </Button>
-            <p className="text-sm text-center text-muted-foreground">
-              Don&apos;t have an account?{" "}
-              <Link href="/register" className="font-medium text-primary hover:underline">
-                Create one
-              </Link>
-            </p>
-          </CardFooter>
-        </form>
-      </Card>
+    <AuthShell title="Welcome back" description="Sign in to book sessions and manage your schedule.">
+      <form onSubmit={handleLogin} className="space-y-5">
+        {success && (
+          <Alert className="border-brand-200 bg-brand-50">
+            <CheckCircle2 className="h-5 w-5 text-brand-700" />
+            <AlertDescription className="text-base text-brand-800">Account created. You can sign in now.</AlertDescription>
+          </Alert>
+        )}
+        {error && (
+          <Alert variant="destructive" role="alert">
+            <AlertCircle className="h-5 w-5" />
+            <AlertDescription className="text-base">{error}</AlertDescription>
+          </Alert>
+        )}
+
+        <GoogleSignInButton disabled={loading} onError={setError} />
+        <p className="-mt-2 text-center text-sm text-stone-600">Recommended for Gannon students and staff</p>
+        <AuthDivider />
+
+        <div className="space-y-2">
+          <Label htmlFor="email" className="text-base">Email</Label>
+          <Input
+            id="email"
+            type="email"
+            autoComplete="email"
+            inputMode="email"
+            placeholder="you@gannon.edu"
+            value={email}
+            onChange={(e) => setEmail(e.target.value)}
+            required
+            disabled={loading}
+            className="h-12 text-base"
+          />
+        </div>
+        <div className="space-y-2">
+          <Label htmlFor="password" className="text-base">Password</Label>
+          <PasswordInput
+            id="password"
+            autoComplete="current-password"
+            placeholder="Enter your password"
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+            required
+            disabled={loading}
+            className="h-12 text-base"
+          />
+        </div>
+
+        <Button type="submit" className="h-12 w-full text-base font-semibold" disabled={loading}>
+          {loading ? (
+            <>
+              <Loader2 className="h-5 w-5 animate-spin" />
+              Signing in...
+            </>
+          ) : (
+            <>
+              Sign in
+              <ArrowRight className="h-5 w-5" />
+            </>
+          )}
+        </Button>
+
+        <p className="pt-2 text-center text-base text-stone-700">
+          New to the STEM Center?{" "}
+          <Link href="/register" className="font-semibold text-primary underline-offset-4 hover:underline">
+            Create an account
+          </Link>
+        </p>
+      </form>
     </AuthShell>
   )
 }
 
 function LoginFallback() {
   return (
-    <AuthShell>
-      <Card>
-        <CardContent className="flex items-center justify-center py-12">
-          <Loader2 className="h-8 w-8 animate-spin text-muted-foreground" />
-        </CardContent>
-      </Card>
+    <AuthShell title="Welcome back" description="Sign in to book sessions and manage your schedule.">
+      <div className="flex justify-center py-12">
+        <Loader2 className="h-8 w-8 animate-spin text-muted-foreground" aria-label="Loading" />
+      </div>
     </AuthShell>
   )
 }
