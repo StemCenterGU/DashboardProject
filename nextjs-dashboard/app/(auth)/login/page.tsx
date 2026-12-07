@@ -120,7 +120,15 @@ function LoginForm() {
           />
         </div>
         <div className="space-y-2">
-          <Label htmlFor="password" className="text-base">Password</Label>
+          <div className="flex items-baseline justify-between gap-3">
+            <Label htmlFor="password" className="text-base">Password</Label>
+            <Link
+              href="/forgot-password"
+              className="rounded-sm text-base font-medium text-primary underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              Forgot password?
+            </Link>
+          </div>
           <PasswordInput
             id="password"
             autoComplete="current-password"
