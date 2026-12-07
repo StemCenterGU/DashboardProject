@@ -587,16 +587,28 @@ export default function TutorSchedulesPage() {
         <div>
           <h1 className="text-2xl font-semibold tracking-tight text-foreground">Tutor Schedules</h1>
           <p className="mt-1 text-sm text-muted-foreground">
-            {perms.upload ? "Upload and manage tutor availability" : "View and update your availability"}
+            {perms.upload ? "Upload and manage tutor availability" : "View tutor availability"}
           </p>
         </div>
-        {perms.viewRequests && (
-          <Button variant="outline" size="sm" onClick={() => router.push('/admin/schedule-requests')}>
+        {perms.viewRequests ? (
+          <Button variant="outline" size="sm" onClick={() => router.push('/admin/availability')}>
             <ClipboardList className="h-4 w-4 mr-2" />
-            Change Requests
+            Availability Approvals
           </Button>
-        )}
+        ) : ownTutorIds.length > 0 ? (
+          <Button size="sm" onClick={() => router.push('/availability')}>
+            <Pencil className="h-4 w-4 mr-2" />
+            Change my availability
+          </Button>
+        ) : null}
       </div>
+
+      {!perms.editAll && ownTutorIds.length > 0 && (
+        <p className="rounded-md border bg-muted/40 px-4 py-3 text-sm text-muted-foreground">
+          To change your hours, go to <a href="/availability" className="font-medium text-primary underline-offset-4 hover:underline">My availability</a>.
+          Fixed hours go through an administrator&apos;s approval; on-call hours you can open or close yourself.
+        </p>
+      )}
 
       {draftMode && (
         <DraftModeBanner

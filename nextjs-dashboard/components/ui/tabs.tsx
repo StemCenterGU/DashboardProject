@@ -18,7 +18,7 @@ function useTabsContext() {
 }
 
 interface TabsProps {
-  defaultValue: string
+  defaultValue?: string
   value?: string
   onValueChange?: (value: string) => void
   children: React.ReactNode
@@ -32,7 +32,7 @@ export function Tabs({
   children,
   className = "",
 }: TabsProps) {
-  const [internalValue, setInternalValue] = React.useState(defaultValue)
+  const [internalValue, setInternalValue] = React.useState(defaultValue ?? "")
   const value = controlledValue ?? internalValue
   const handleValueChange = onValueChange ?? setInternalValue
 

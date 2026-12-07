@@ -41,12 +41,13 @@ const MAIN_LINKS = [
   { href: "/calendar", label: "Calendar" },
   { href: "/charts", label: "Analytics" },
   { href: "/tutor-schedules", label: "Tutor Schedules" },
+  { href: "/availability", label: "My Availability" },
   { href: "/reports", label: "Reports" },
 ]
 
 const ADMIN_LINKS = [
   { href: "/admin/users", label: "User Management", icon: Users },
-  { href: "/admin/schedule-requests", label: "Schedule Requests", icon: CalendarClock, permission: "VIEW_SCHEDULE_REQUESTS" as const },
+  { href: "/admin/availability", label: "Availability Approvals", icon: CalendarClock, permission: "APPROVE_SCHEDULE_REQUESTS" as const },
   { href: "/admin/form-setup", label: "Appointment Forms", icon: ClipboardList },
   { href: "/admin/report-options", label: "Client Report Forms", icon: FileText },
   { href: "/admin/registration-setup", label: "Registration Forms", icon: UserPlus },

@@ -176,15 +176,19 @@ export const PERMISSIONS = {
 
   // Schedule Management
   VIEW_OWN_SCHEDULE: STAFF_ROLES,
-  EDIT_OWN_SCHEDULE: STAFF_ROLES,
+  // Tutors change their hours through the availability approval workflow
+  // (/availability): fixed hours need approval, on-call hours open/close there.
+  // Direct slot editing is for administrators only.
+  EDIT_OWN_SCHEDULE: FULL_ACCESS_ROLES,
   VIEW_ALL_SCHEDULES: OVERSIGHT_ROLES,
   EDIT_ALL_SCHEDULES: FULL_ACCESS_ROLES,
   UPLOAD_CSV_SCHEDULES: FULL_ACCESS_ROLES,
   BULK_SCHEDULE_OPERATIONS: FULL_ACCESS_ROLES,
 
   // Schedule Change Requests (Approval Workflow)
-  CREATE_SCHEDULE_DRAFT: STAFF_ROLES,
-  SUBMIT_SCHEDULE_CHANGES: STAFF_ROLES,
+  // Old one-shot change requests, replaced by the availability workflow
+  CREATE_SCHEDULE_DRAFT: FULL_ACCESS_ROLES,
+  SUBMIT_SCHEDULE_CHANGES: FULL_ACCESS_ROLES,
   VIEW_SCHEDULE_REQUESTS: FULL_ACCESS_ROLES,
   APPROVE_SCHEDULE_REQUESTS: FULL_ACCESS_ROLES,
   REJECT_SCHEDULE_REQUESTS: FULL_ACCESS_ROLES,
@@ -250,6 +254,7 @@ export const PAGE_ACCESS: { prefix: string; roles: Role[] }[] = [
   { prefix: '/dashboard', roles: OVERSIGHT_ROLES },
   { prefix: '/charts', roles: OVERSIGHT_ROLES },
   { prefix: '/tutor-schedules', roles: STAFF_ROLES },
+  { prefix: '/availability', roles: TUTOR_ROLES },
   { prefix: '/reports', roles: STAFF_ROLES },
   { prefix: '/clients', roles: STAFF_ROLES },
   { prefix: '/scheduling/repeat', roles: STAFF_ROLES },
