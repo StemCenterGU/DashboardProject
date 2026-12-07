@@ -18,7 +18,7 @@ export default function Error({
   }, [error])
 
   return (
-    <div className="min-h-screen flex items-center justify-center bg-gradient-to-br from-purple-500 via-purple-600 to-indigo-700 p-4">
+    <div className="min-h-screen flex items-center justify-center bg-muted/50 p-4">
       <Card className="w-full max-w-md">
         <CardHeader>
           <CardTitle className="flex items-center gap-2">
@@ -32,7 +32,7 @@ export default function Error({
         <CardContent className="space-y-4">
           <div className="rounded-md bg-destructive/10 p-4">
             <p className="text-sm text-destructive font-medium">
-              {error.message || 'An unexpected error occurred'}
+              An unexpected error occurred. Please try again, and contact the STEM Center if it keeps happening.
             </p>
             {error.digest && (
               <p className="text-xs text-muted-foreground mt-2">

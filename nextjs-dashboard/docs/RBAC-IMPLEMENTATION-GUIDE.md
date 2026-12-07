@@ -103,3 +103,19 @@ Editor **before** deploying this code. It:
 2. Drops every policy in the `public` schema and recreates them to match the rules above
 3. Revokes all table access from anonymous (logged-out) requests
 4. Lets signed-in users change only `full_name`/`last_login` on their own `users` row; roles change only through the server
+
+## Google sign-in
+
+Login and register pages offer **Continue with Google** (Supabase OAuth, PKCE).
+Google returns to `/auth/callback` (`app/auth/callback/route.ts`), which creates the
+session, creates the `users` row with the default `student` role, signs out
+deactivated users, and redirects to the role's home page. A Google account and an
+email/password account with the same address are the same Supabase user.
+
+One-time setup (until it's done the button says Google sign-in isn't enabled yet):
+1. Google Cloud Console → APIs & Services → Credentials → **Create OAuth client ID** (Web application).
+   - Authorized redirect URI: `https://<project-ref>.supabase.co/auth/v1/callback`
+2. Supabase dashboard → Authentication → Sign In / Providers → **Google** → enable, paste the client ID and secret.
+3. Supabase dashboard → Authentication → URL Configuration → add every site URL to **Redirect URLs**:
+   `http://localhost:3001/auth/callback`, `http://localhost:3000/auth/callback` and the production
+   `https://<your-domain>/auth/callback`.

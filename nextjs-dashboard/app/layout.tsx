@@ -6,8 +6,8 @@ import "./globals.css";
 const inter = Inter({ subsets: ["latin"] });
 
 export const metadata: Metadata = {
-  title: "Tutor Dashboard - STEM Face Recognition",
-  description: "Tutoring dashboard with analytics and scheduling",
+  title: "STEM Center Tutoring | Gannon University",
+  description: "Book STEM tutoring sessions at the Gannon University STEM Center.",
 };
 
 export default function RootLayout({

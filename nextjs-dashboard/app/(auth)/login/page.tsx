@@ -10,6 +10,16 @@ import { Label } from "@/components/ui/label"
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card"
 import { Alert, AlertDescription } from "@/components/ui/alert"
 import { Loader2, CheckCircle2 } from "lucide-react"
+import { AuthShell } from "@/components/auth/auth-shell"
+import { AuthDivider, GoogleSignInButton } from "@/components/auth/google-sign-in-button"
+
+// Messages for ?error= codes set by /auth/callback
+const CALLBACK_ERRORS: Record<string, string> = {
+  oauth_cancelled: "Google sign-in was cancelled.",
+  oauth_failed: "Google sign-in failed. Please try again.",
+  inactive: "Your account has been deactivated. Contact the STEM Center if you think this is a mistake.",
+  not_configured: "Sign-in is not configured on this server.",
+}
 
 function LoginForm() {
   const router = useRouter()
@@ -21,23 +31,24 @@ function LoginForm() {
   const [success, setSuccess] = useState(false)
 
   useEffect(() => {
-    // Check if redirected from registration
-    if (searchParams.get("registered") === "true") {
-      setSuccess(true)
-      // Clear the query parameter (router is stable for this use; omit from deps to avoid extra runs)
+    const registered = searchParams.get("registered") === "true"
+    const errorCode = searchParams.get("error")
+    if (registered) setSuccess(true)
+    if (errorCode) setError(CALLBACK_ERRORS[errorCode] ?? "Sign-in failed. Please try again.")
+    if (registered || errorCode) {
       router.replace("/login", { scroll: false })
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [searchParams])
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault()
-    // Clear any prior registration success banner when starting a new login attempt
+    if (loading) return
     setSuccess(false)
     setLoading(true)
     setError("")
 
     try {
-      // Use Supabase Auth for login
       const { data: authData, error: authError } = await supabase.auth.signInWithPassword({
         email: email.toLowerCase().trim(),
         password,
@@ -46,7 +57,9 @@ function LoginForm() {
       if (authError) {
         let errorMessage = "Invalid email or password"
         if (authError.message.includes("Email not confirmed")) {
-          errorMessage = "Please verify your email before logging in"
+          errorMessage = "Please verify your email before signing in"
+        } else if (authError.message.includes("Invalid login credentials")) {
+          errorMessage = "Invalid email or password"
         } else if (authError.message) {
           errorMessage = authError.message
         }
@@ -61,35 +74,30 @@ function LoginForm() {
         return
       }
 
-      // Successful login - Supabase handles session automatically
-      router.push("/dashboard")
+      // "/" sends each role to its own home page
+      router.replace("/")
       router.refresh()
     } catch (err) {
-      setError("An error occurred. Please try again.")
       console.error("Login error:", err)
-    } finally {
+      setError("An error occurred. Please try again.")
       setLoading(false)
     }
   }
 
   return (
-    <div className="min-h-screen flex items-center justify-center bg-gradient-to-br from-purple-500 via-purple-600 to-indigo-700 p-4">
-      <Card className="w-full max-w-md">
+    <AuthShell>
+      <Card>
         <CardHeader className="space-y-1">
-          <CardTitle className="text-2xl font-bold text-center">
-            🔐 Login
-          </CardTitle>
-          <CardDescription className="text-center">
-            Enter your credentials to access the dashboard
-          </CardDescription>
+          <CardTitle className="text-2xl font-semibold">Sign in</CardTitle>
+          <CardDescription>Use your Gannon Google account or your email and password.</CardDescription>
         </CardHeader>
         <form onSubmit={handleLogin}>
           <CardContent className="space-y-4">
             {success && (
-              <Alert className="bg-green-50 border-green-200">
-                <CheckCircle2 className="h-4 w-4 text-green-600" />
-                <AlertDescription className="text-green-800">
-                  Registration successful! Please log in with your credentials.
+              <Alert className="border-brand-200 bg-brand-50">
+                <CheckCircle2 className="h-4 w-4 text-brand-700" />
+                <AlertDescription className="text-brand-800">
+                  Account created. You can sign in now.
                 </AlertDescription>
               </Alert>
             )}
@@ -98,12 +106,15 @@ function LoginForm() {
                 <AlertDescription>{error}</AlertDescription>
               </Alert>
             )}
+            <GoogleSignInButton disabled={loading} onError={setError} />
+            <AuthDivider />
             <div className="space-y-2">
               <Label htmlFor="email">Email</Label>
               <Input
                 id="email"
                 type="email"
-                placeholder="admin@university.edu"
+                autoComplete="email"
+                placeholder="you@gannon.edu"
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 required
@@ -115,6 +126,7 @@ function LoginForm() {
               <Input
                 id="password"
                 type="password"
+                autoComplete="current-password"
                 placeholder="Enter your password"
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
@@ -127,35 +139,35 @@ function LoginForm() {
             <Button type="submit" className="w-full" disabled={loading}>
               {loading ? (
                 <>
-                  <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                  <Loader2 className="h-4 w-4 animate-spin" />
                   Signing in...
                 </>
               ) : (
-                "Sign In"
+                "Sign in"
               )}
             </Button>
             <p className="text-sm text-center text-muted-foreground">
-              Don't have an account?{" "}
-              <Link href="/register" className="text-primary hover:underline">
-                Register
+              Don&apos;t have an account?{" "}
+              <Link href="/register" className="font-medium text-primary hover:underline">
+                Create one
               </Link>
             </p>
           </CardFooter>
         </form>
       </Card>
-    </div>
+    </AuthShell>
   )
 }
 
 function LoginFallback() {
   return (
-    <div className="min-h-screen flex items-center justify-center bg-gradient-to-br from-purple-500 via-purple-600 to-indigo-700 p-4">
-      <Card className="w-full max-w-md">
+    <AuthShell>
+      <Card>
         <CardContent className="flex items-center justify-center py-12">
           <Loader2 className="h-8 w-8 animate-spin text-muted-foreground" />
         </CardContent>
       </Card>
-    </div>
+    </AuthShell>
   )
 }
 
@@ -166,4 +178,3 @@ export default function LoginPage() {
     </Suspense>
   )
 }
-

@@ -20,6 +20,20 @@ const config = {
   	},
   	extend: {
   		colors: {
+			// Gannon maroon scale — the only accent hue in the UI
+			brand: {
+				50: '#fbf4f5',
+				100: '#f5e4e7',
+				200: '#ebc9cf',
+				300: '#d9a0aa',
+				400: '#c06f7e',
+				500: '#a14a5b',
+				600: '#883646',
+				700: '#722a39',
+				800: '#5c2230',
+				900: '#4a1d28',
+				950: '#2a0d14'
+			},
   			border: 'hsl(var(--border))',
   			input: 'hsl(var(--input))',
   			ring: 'hsl(var(--ring))',

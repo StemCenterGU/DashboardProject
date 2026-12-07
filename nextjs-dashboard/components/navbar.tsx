@@ -2,7 +2,7 @@
 
 import { useState, useEffect } from "react"
 import Link from "next/link"
-import { useRouter } from "next/navigation"
+import { usePathname, useRouter } from "next/navigation"
 import { supabase } from "@/lib/supabase"
 import { Button } from "@/components/ui/button"
 import {
@@ -14,238 +14,250 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
 import { Avatar, AvatarFallback } from "@/components/ui/avatar"
-import { LogOut, User, Settings, Code2, Users, CalendarClock, FileText, ClipboardList, UserPlus, Wrench } from "lucide-react"
+import {
+  LogOut,
+  User,
+  Settings,
+  Users,
+  CalendarClock,
+  ClipboardList,
+  FileText,
+  UserPlus,
+  Wrench,
+  Menu,
+  X,
+  Code2,
+  ChevronDown,
+} from "lucide-react"
 import { NotificationBell } from "@/components/notifications/NotificationBell"
 import { canAccessPage, getHomePath, getRoleDisplayName, hasPermission } from "@/lib/roles"
+import { cn } from "@/lib/utils"
+
+type NavUser = { email?: string; full_name?: string; role: string | null } | null
+
+const MAIN_LINKS = [
+  { href: "/dashboard", label: "Dashboard" },
+  { href: "/scheduling", label: "Scheduling" },
+  { href: "/calendar", label: "Calendar" },
+  { href: "/charts", label: "Analytics" },
+  { href: "/tutor-schedules", label: "Tutor Schedules" },
+  { href: "/reports", label: "Reports" },
+]
+
+const ADMIN_LINKS = [
+  { href: "/admin/users", label: "User Management", icon: Users },
+  { href: "/admin/schedule-requests", label: "Schedule Requests", icon: CalendarClock, permission: "VIEW_SCHEDULE_REQUESTS" as const },
+  { href: "/admin/form-setup", label: "Appointment Forms", icon: ClipboardList },
+  { href: "/admin/report-options", label: "Client Report Forms", icon: FileText },
+  { href: "/admin/registration-setup", label: "Registration Forms", icon: UserPlus },
+  { href: "/replica", label: "Replica", icon: Code2 },
+]
+
+function isActive(pathname: string, href: string) {
+  return pathname === href || pathname.startsWith(`${href}/`)
+}
 
 export function Navbar() {
   const router = useRouter()
-  const [user, setUser] = useState<any>(null)
+  const pathname = usePathname() || ""
+  const [user, setUser] = useState<NavUser>(null)
   const [mounted, setMounted] = useState(false)
+  const [mobileOpen, setMobileOpen] = useState(false)
 
   useEffect(() => {
     setMounted(true)
   }, [])
 
+  // Close the mobile menu on navigation
   useEffect(() => {
+    setMobileOpen(false)
+  }, [pathname])
+
+  useEffect(() => {
+    let cancelled = false
     const fetchUser = async () => {
       try {
         const { data: { session } } = await supabase.auth.getSession()
-        if (session?.user) {
-          // Always fetch from API so role comes from the users table
-          const response = await fetch("/api/user-info")
-          if (response.ok) {
-            const userData = await response.json()
-            setUser(userData)
-          } else {
-            // No role until the server confirms it: show only links open to every role
-            setUser({
-              email: session.user.email,
-              full_name: session.user.user_metadata?.full_name || session.user.email,
-              role: null,
-            })
-          }
-        } else {
-          setUser(null)
+        if (!session?.user) {
+          if (!cancelled) setUser(null)
+          return
         }
+        // Role always comes from the server (users table)
+        const response = await fetch("/api/user-info")
+        const data = response.ok ? await response.json() : null
+        if (cancelled) return
+        setUser(
+          data ?? {
+            email: session.user.email,
+            full_name: session.user.user_metadata?.full_name || session.user.email,
+            role: null, // unknown until the server confirms: only show links open to everyone
+          }
+        )
       } catch (error) {
         console.error("Error fetching user info:", error)
       }
     }
 
     fetchUser()
-
     const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, session) => {
-      if (session?.user) {
-        fetchUser()
-      } else {
-        setUser(null)
-      }
+      if (session?.user) fetchUser()
+      else setUser(null)
     })
-
     return () => {
+      cancelled = true
       subscription.unsubscribe()
     }
   }, [])
 
   const handleLogout = async () => {
     try {
-      // Sign out from Supabase Auth
       const { error } = await supabase.auth.signOut()
-      
-      if (error) {
-        console.error("Logout error:", error)
-      }
-
-      // Clear localStorage
-      if (typeof window !== "undefined") {
-        localStorage.removeItem("user")
-      }
-
-      // Redirect to login
-      router.push("/login")
-      router.refresh()
+      if (error) console.error("Logout error:", error)
+      if (typeof window !== "undefined") localStorage.removeItem("user")
     } catch (err) {
       console.error("Logout error:", err)
-      // Still redirect even if logout fails
+    } finally {
       router.push("/login")
       router.refresh()
     }
   }
 
+  const role = user?.role ?? null
+  const mainLinks = MAIN_LINKS.filter((l) => canAccessPage(role, l.href))
+  const adminLinks = ADMIN_LINKS.filter((l) =>
+    l.permission ? hasPermission(role, l.permission) : canAccessPage(role, l.href)
+  )
+  const adminActive = adminLinks.some((l) => isActive(pathname, l.href))
+  const displayName = user?.full_name || user?.email || "User"
+
+  const linkClass = (active: boolean) =>
+    cn(
+      "rounded-md px-3 py-2 text-sm font-medium transition-colors",
+      active ? "bg-accent text-accent-foreground" : "text-muted-foreground hover:bg-muted hover:text-foreground"
+    )
+
   return (
-    <nav className="border-b bg-background/95 backdrop-blur supports-[backdrop-filter]:bg-background/60">
-      <div className="container mx-auto flex h-16 items-center justify-between px-4">
-        <div className="flex items-center space-x-6">
-          <Link href={getHomePath(user?.role)} className="text-xl font-bold">
-            📋 Tutor Dashboard
+    <nav className="sticky top-0 z-40 border-b bg-background">
+      <div className="container mx-auto flex h-16 items-center justify-between gap-4 px-4">
+        <div className="flex items-center gap-6">
+          <Link href={getHomePath(role)} className="flex items-center gap-2">
+            <span className="flex h-8 w-8 items-center justify-center rounded-md bg-primary text-xs font-semibold text-primary-foreground">
+              GU
+            </span>
+            <span className="text-base font-semibold text-foreground">STEM Center</span>
           </Link>
-          <div className="hidden md:flex space-x-4">
-            {canAccessPage(user?.role, "/dashboard") && (
-              <Link href="/dashboard" className="text-sm font-medium text-muted-foreground hover:text-foreground">
-                Dashboard
+
+          <div className="hidden lg:flex items-center gap-1">
+            {mainLinks.map((l) => (
+              <Link key={l.href} href={l.href} className={linkClass(isActive(pathname, l.href))}>
+                {l.label}
               </Link>
-            )}
-            <Link href="/scheduling" className="text-sm font-medium text-muted-foreground hover:text-foreground">
-              Scheduling
-            </Link>
-            {canAccessPage(user?.role, "/charts") && (
-              <Link href="/charts" className="text-sm font-medium text-muted-foreground hover:text-foreground">
-                Analytics
-              </Link>
-            )}
-            <Link href="/calendar" className="text-sm font-medium text-muted-foreground hover:text-foreground">
-              Calendar
-            </Link>
-            {canAccessPage(user?.role, "/tutor-schedules") && (
-              <Link href="/tutor-schedules" className="text-sm font-medium text-muted-foreground hover:text-foreground flex items-center gap-1">
-                <CalendarClock className="h-4 w-4" />
-                Tutor Schedules
-              </Link>
-            )}
-            {canAccessPage(user?.role, "/reports") && (
-              <Link href="/reports" className="text-sm font-medium text-muted-foreground hover:text-foreground flex items-center gap-1">
-                <FileText className="h-4 w-4" />
-                Reports
-              </Link>
-            )}
-            {hasPermission(user?.role, "VIEW_SCHEDULE_REQUESTS") && (
-              <Link href="/admin/schedule-requests" className="text-sm font-medium text-muted-foreground hover:text-foreground flex items-center gap-1">
-                <CalendarClock className="h-4 w-4" />
-                Schedule Requests
-              </Link>
-            )}
-            {canAccessPage(user?.role, "/admin/users") && (
-              <>
-                <Link href="/admin/users" className="text-sm font-medium text-muted-foreground hover:text-foreground flex items-center gap-1">
-                  <Users className="h-4 w-4" />
-                  User Management
-                </Link>
-                <DropdownMenu>
-                  <DropdownMenuTrigger asChild>
-                    <button className="text-sm font-medium text-muted-foreground hover:text-foreground flex items-center gap-1">
-                      <Wrench className="h-4 w-4" />
-                      Admin Setup
-                    </button>
-                  </DropdownMenuTrigger>
-                  <DropdownMenuContent align="end">
-                    <DropdownMenuLabel>Form Configuration</DropdownMenuLabel>
-                    <DropdownMenuItem asChild>
-                      <Link href="/admin/form-setup" className="cursor-pointer">
-                        <ClipboardList className="mr-2 h-4 w-4" />
-                        Appointment Forms
+            ))}
+            {adminLinks.length > 0 && (
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <button className={cn(linkClass(adminActive), "flex items-center gap-1")}>
+                    <Wrench className="h-4 w-4" />
+                    Admin
+                    <ChevronDown className="h-3 w-3" />
+                  </button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="start" className="w-56">
+                  {adminLinks.map((l) => (
+                    <DropdownMenuItem key={l.href} asChild>
+                      <Link href={l.href} className="cursor-pointer">
+                        <l.icon className="mr-2 h-4 w-4" />
+                        {l.label}
                       </Link>
                     </DropdownMenuItem>
-                    <DropdownMenuItem asChild>
-                      <Link href="/admin/report-options" className="cursor-pointer">
-                        <FileText className="mr-2 h-4 w-4" />
-                        Client Report Forms
-                      </Link>
-                    </DropdownMenuItem>
-                    <DropdownMenuItem asChild>
-                      <Link href="/admin/registration-setup" className="cursor-pointer">
-                        <UserPlus className="mr-2 h-4 w-4" />
-                        Registration Forms
-                      </Link>
-                    </DropdownMenuItem>
-                  </DropdownMenuContent>
-                </DropdownMenu>
-              </>
-            )}
-            {canAccessPage(user?.role, "/replica") && (
-              <Link href="/replica" className="text-sm font-medium text-foreground hover:text-foreground flex items-center gap-1">
-                <Code2 className="h-4 w-4" />
-                Replica
-                <span className="text-[10px] font-normal text-muted-foreground bg-muted px-1.5 py-0.5 rounded">New</span>
-              </Link>
+                  ))}
+                </DropdownMenuContent>
+              </DropdownMenu>
             )}
           </div>
         </div>
 
         {mounted ? (
           <div className="flex items-center gap-2">
-            {/* Notification Bell */}
             {user && <NotificationBell />}
 
-            {/* User Menu */}
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
-                <Button variant="ghost" className="relative h-8 w-8 rounded-full">
-                  <Avatar className="h-8 w-8">
-                    <AvatarFallback>
-                      {(user?.full_name || user?.user_metadata?.full_name || user?.email || "U")
-                        .charAt(0)
-                        .toUpperCase()}
+                <Button variant="ghost" className="relative h-9 w-9 rounded-full p-0" aria-label="Account menu">
+                  <Avatar className="h-9 w-9">
+                    <AvatarFallback className="bg-brand-100 text-brand-800 font-medium">
+                      {displayName.charAt(0).toUpperCase()}
                     </AvatarFallback>
                   </Avatar>
                 </Button>
               </DropdownMenuTrigger>
-            <DropdownMenuContent className="w-56" align="end" forceMount>
-              <DropdownMenuLabel className="font-normal">
-                <div className="flex flex-col space-y-1">
-                  <p className="text-sm font-medium leading-none">
-                    {user?.full_name || user?.user_metadata?.full_name || "User"}
-                  </p>
-                  <p className="text-xs leading-none text-muted-foreground">
-                    {user?.email || "user@example.com"}
-                  </p>
-                  {user?.role && (
-                    <p className="text-xs leading-none text-muted-foreground">
-                      {getRoleDisplayName(user.role)}
-                    </p>
-                  )}
-                </div>
-              </DropdownMenuLabel>
-              <DropdownMenuSeparator />
-              <DropdownMenuItem asChild>
-                <Link href="/profile" className="cursor-pointer">
-                  <User className="mr-2 h-4 w-4" />
-                  Profile
-                </Link>
-              </DropdownMenuItem>
-              <DropdownMenuItem asChild>
-                <Link href="/settings" className="cursor-pointer">
-                  <Settings className="mr-2 h-4 w-4" />
-                  Settings
-                </Link>
-              </DropdownMenuItem>
-              <DropdownMenuSeparator />
-              <DropdownMenuItem onClick={handleLogout} className="cursor-pointer">
-                <LogOut className="mr-2 h-4 w-4" />
-                Log out
-              </DropdownMenuItem>
-            </DropdownMenuContent>
+              <DropdownMenuContent className="w-60" align="end" forceMount>
+                <DropdownMenuLabel className="font-normal">
+                  <div className="flex flex-col space-y-1">
+                    <p className="text-sm font-medium leading-none">{displayName}</p>
+                    {user?.email && <p className="text-xs leading-none text-muted-foreground">{user.email}</p>}
+                    {role && <p className="pt-1 text-xs font-medium leading-none text-primary">{getRoleDisplayName(role)}</p>}
+                  </div>
+                </DropdownMenuLabel>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem asChild>
+                  <Link href="/profile" className="cursor-pointer">
+                    <User className="mr-2 h-4 w-4" />
+                    Profile
+                  </Link>
+                </DropdownMenuItem>
+                <DropdownMenuItem asChild>
+                  <Link href="/settings" className="cursor-pointer">
+                    <Settings className="mr-2 h-4 w-4" />
+                    Settings
+                  </Link>
+                </DropdownMenuItem>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem onClick={handleLogout} className="cursor-pointer">
+                  <LogOut className="mr-2 h-4 w-4" />
+                  Log out
+                </DropdownMenuItem>
+              </DropdownMenuContent>
             </DropdownMenu>
+
+            <Button
+              variant="ghost"
+              size="icon"
+              className="lg:hidden"
+              aria-label={mobileOpen ? "Close menu" : "Open menu"}
+              aria-expanded={mobileOpen}
+              onClick={() => setMobileOpen((o) => !o)}
+            >
+              {mobileOpen ? <X className="h-5 w-5" /> : <Menu className="h-5 w-5" />}
+            </Button>
           </div>
         ) : (
-          <Button variant="ghost" className="relative h-8 w-8 rounded-full" disabled>
-            <Avatar className="h-8 w-8">
-              <AvatarFallback>U</AvatarFallback>
-            </Avatar>
-          </Button>
+          <div className="h-9 w-9 rounded-full bg-muted" />
         )}
       </div>
+
+      {mobileOpen && (
+        <div className="border-t bg-background lg:hidden">
+          <div className="container mx-auto flex flex-col gap-1 px-4 py-3">
+            {mainLinks.map((l) => (
+              <Link key={l.href} href={l.href} className={linkClass(isActive(pathname, l.href))}>
+                {l.label}
+              </Link>
+            ))}
+            {adminLinks.length > 0 && (
+              <>
+                <p className="px-3 pt-3 pb-1 text-xs font-semibold uppercase tracking-wide text-muted-foreground">Admin</p>
+                {adminLinks.map((l) => (
+                  <Link key={l.href} href={l.href} className={cn(linkClass(isActive(pathname, l.href)), "flex items-center gap-2")}>
+                    <l.icon className="h-4 w-4" />
+                    {l.label}
+                  </Link>
+                ))}
+              </>
+            )}
+          </div>
+        </div>
+      )}
     </nav>
   )
 }
-
