@@ -8,7 +8,7 @@ import { ALL_ROLES, type Role } from './roles'
 
 // Common schemas
 export const emailSchema = z.string().email('Invalid email address').max(255)
-export const uuidSchema = z.string().uuid('Invalid UUID')
+export const uuidSchema = z.guid('Invalid ID')
 export const dateSchema = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Invalid date format. Use YYYY-MM-DD')
 export const timeSchema = z.string().regex(/^\d{2}:\d{2}(:\d{2})?$/, 'Invalid time format. Use HH:MM or HH:MM:SS')
 
@@ -201,8 +201,8 @@ export function parseSearchParams<T>(
 
     const result = schema.safeParse(params)
     if (!result.success) {
-      const errorMessage = result.error.errors
-        .map((err) => `${err.path.join('.')}: ${err.message}`)
+      const errorMessage = result.error.issues
+        .map((err) => (err.path.length ? `${err.path.join('.')}: ${err.message}` : err.message))
         .join('; ')
       return { success: false, error: errorMessage }
     }
@@ -221,8 +221,8 @@ export function validateBody<T>(
   try {
     const result = schema.safeParse(body)
     if (!result.success) {
-      const errorMessage = result.error.errors
-        .map((err) => `${err.path.join('.')}: ${err.message}`)
+      const errorMessage = result.error.issues
+        .map((err) => (err.path.length ? `${err.path.join('.')}: ${err.message}` : err.message))
         .join('; ')
       return { success: false, error: errorMessage }
     }
