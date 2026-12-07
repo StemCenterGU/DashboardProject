@@ -405,3 +405,177 @@ export async function getCourseCoverage(supabase: SupabaseClient, filters: Analy
     courses: courseRows,
   }
 }
+
+// ---------------------------------------------------------------------------
+// Tutor activity
+// ---------------------------------------------------------------------------
+
+function isMissedOrNoShow(apt: any): boolean {
+  return apt.is_missed === true || apt.is_no_show === true || apt.status === 'missed' || apt.status === 'no_show'
+}
+
+/**
+ * One row per tutor: weekly scheduled hours, sessions/hours/students in the range, missed sessions,
+ * and the last session ever. Status: active (sessions in range), idle (on the weekly schedule but no
+ * sessions in range) or inactive (neither).
+ */
+export async function getTutorActivity(supabase: SupabaseClient, filters: AnalyticsFilters) {
+  const analytics = new SchedulingAnalytics(supabase)
+  const [inRange, everything, availability, tutorsResult] = await Promise.all([
+    analytics.getAppointments(filters),
+    analytics.getAppointments(filters.tutor_ids?.length ? { tutor_ids: filters.tutor_ids } : {}),
+    analytics.getWeeklyAvailability(),
+    supabase.from('tutors').select('tutor_id, tutor_name'),
+  ])
+  if (tutorsResult.error) throw new Error(tutorsResult.error.message)
+
+  type Row = { name: string; sessions: number; hours: number; students: Set<string>; missed: number; last: string }
+  const rows = new Map<string, Row>()
+  const row = (id: string, name?: string) => {
+    let r = rows.get(id)
+    if (!r) rows.set(id, (r = { name: name || '', sessions: 0, hours: 0, students: new Set(), missed: 0, last: '' }))
+    if (!r.name && name) r.name = name
+    return r
+  }
+  for (const apt of inRange) {
+    if (!apt.tutor_id || !isBooked(apt)) continue
+    const r = row(apt.tutor_id, apt.tutor_name)
+    r.sessions++
+    r.hours += analytics.appointmentHours(apt)
+    if (isMissedOrNoShow(apt)) r.missed++
+    const key = studentKey(apt)
+    if (key) r.students.add(key)
+  }
+  for (const apt of everything) {
+    if (!apt.tutor_id || !isBooked(apt)) continue
+    const date = dateOnly(apt.appointment_date)
+    const r = row(apt.tutor_id)
+    if (isValidISODate(date) && date > r.last) r.last = date
+  }
+
+  const wanted = filters.tutor_ids?.length ? new Set(filters.tutor_ids) : null
+  // Bookings can reference tutors that were later removed from the tutor list; keep them visible
+  const listed = new Set((tutorsResult.data || []).map((t: any) => t.tutor_id))
+  const removed = [...rows.entries()]
+    .filter(([id, r]) => !listed.has(id) && r.sessions > 0)
+    .map(([id, r]) => ({ tutor_id: id, tutor_name: `${r.name || 'Unknown tutor'} (not in tutor list)` }))
+  const tutors = [...(tutorsResult.data || []), ...removed]
+    .filter((t: any) => !wanted || wanted.has(t.tutor_id))
+    .map((t: any) => {
+      const r = rows.get(t.tutor_id)
+      const scheduled = availability.hoursByTutor.get(t.tutor_id) || 0
+      const sessions = r?.sessions ?? 0
+      const status = sessions > 0 ? 'active' : scheduled > 0 ? 'idle' : 'inactive'
+      return {
+        tutor_id: t.tutor_id as string,
+        tutor_name: (t.tutor_name as string) || 'Unknown tutor',
+        weekly_scheduled_hours: round1(scheduled),
+        sessions,
+        hours: round1(r?.hours ?? 0),
+        students: r?.students.size ?? 0,
+        missed: r?.missed ?? 0,
+        missed_share: sessions > 0 ? round1(((r?.missed ?? 0) / sessions) * 100) : null,
+        last_session: r?.last || null,
+        status: status as 'active' | 'idle' | 'inactive',
+      }
+    })
+    .sort((a: any, b: any) => b.sessions - a.sessions || b.weekly_scheduled_hours - a.weekly_scheduled_hours || a.tutor_name.localeCompare(b.tutor_name))
+
+  return {
+    type: 'tutor_activity' as const,
+    totals: {
+      tutors: tutors.length,
+      active: tutors.filter((t: any) => t.status === 'active').length,
+      idle: tutors.filter((t: any) => t.status === 'idle').length,
+      inactive: tutors.filter((t: any) => t.status === 'inactive').length,
+      sessions: tutors.reduce((s: number, t: any) => s + t.sessions, 0),
+    },
+    tutors,
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Topics
+// ---------------------------------------------------------------------------
+
+function leadingCode(apt: any): string | null {
+  for (const text of [apt.course_code, apt.course_name, apt.focus]) {
+    if (typeof text !== 'string') continue
+    const m = text.trim().toUpperCase().match(/^([A-Z]{2,}\d{3}[A-Z]?)(?=[\s-]|$)/)
+    if (m) return m[1]
+  }
+  return null
+}
+
+/** WCOnline focus text without its trailing qualifiers ("... - any instructors Only") */
+function cleanTopic(text: string): string {
+  return text
+    .replace(/\s+Only$/i, '')
+    .replace(/\s+-\s+.*$/, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+/**
+ * What students come in for: bookings per subject (the letters of the course code, e.g. MATH)
+ * and per non-course topic (focus text with no course code, e.g. academic advice).
+ */
+export async function getTopics(supabase: SupabaseClient, filters: AnalyticsFilters) {
+  const analytics = new SchedulingAnalytics(supabase)
+  const [appointments, courses] = await Promise.all([
+    analytics.getAppointments(filters),
+    fetchAll((from, to) => supabase.from('courses').select('code').order('id').range(from, to)),
+  ])
+  const known = new Set(courses.map((c: any) => String(c.code || '').toUpperCase()).filter(Boolean))
+
+  const subjects = new Map<string, { appointments: number; hours: number; courses: Set<string> }>()
+  const topics = new Map<string, { appointments: number; hours: number }>()
+  let notRecorded = 0
+  let total = 0
+  for (const apt of appointments) {
+    if (!isBooked(apt)) continue
+    total++
+    const hours = analytics.appointmentHours(apt)
+    // Known course first; otherwise any leading course code (courses missing from the course list)
+    const code = courseCodeOf(apt, known) ?? leadingCode(apt)
+    if (code) {
+      const subject = code.match(/^[A-Z]+/)![0]
+      const s = subjects.get(subject) || { appointments: 0, hours: 0, courses: new Set<string>() }
+      s.appointments++
+      s.hours += hours
+      s.courses.add(code)
+      subjects.set(subject, s)
+      continue
+    }
+    const text = [apt.focus, apt.course_name].find(v => typeof v === 'string' && v.trim())
+    if (!text) {
+      notRecorded++
+      continue
+    }
+    const topic = cleanTopic(text) || text.trim()
+    const t = topics.get(topic) || { appointments: 0, hours: 0 }
+    t.appointments++
+    t.hours += hours
+    topics.set(topic, t)
+  }
+
+  const share = (n: number) => (total > 0 ? round1((n / total) * 100) : 0)
+  const courseBookings = [...subjects.values()].reduce((s, v) => s + v.appointments, 0)
+  const topicBookings = [...topics.values()].reduce((s, v) => s + v.appointments, 0)
+  return {
+    type: 'topics' as const,
+    totals: {
+      appointments: total,
+      course_help: courseBookings,
+      other_topics: topicBookings,
+      not_recorded: notRecorded,
+      not_recorded_share: share(notRecorded),
+    },
+    subjects: [...subjects.entries()]
+      .map(([subject, v]) => ({ subject, appointments: v.appointments, hours: round1(v.hours), courses: v.courses.size, share: share(v.appointments) }))
+      .sort((a, b) => b.appointments - a.appointments || a.subject.localeCompare(b.subject)),
+    topics: [...topics.entries()]
+      .map(([topic, v]) => ({ topic, appointments: v.appointments, hours: round1(v.hours), share: share(v.appointments) }))
+      .sort((a, b) => b.appointments - a.appointments || a.topic.localeCompare(b.topic)),
+  }
+}

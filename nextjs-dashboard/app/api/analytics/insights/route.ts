@@ -8,12 +8,14 @@ import {
   getUtilization,
   getStudentInsights,
   getCourseCoverage,
+  getTutorActivity,
+  getTopics,
 } from '@/lib/analytics'
 
-const TYPES = ['utilization', 'students', 'course_coverage'] as const
+const TYPES = ['utilization', 'students', 'course_coverage', 'tutor_activity', 'topics'] as const
 
 /**
- * GET /api/analytics/insights?type=utilization|students|course_coverage
+ * GET /api/analytics/insights?type=utilization|students|course_coverage|tutor_activity|topics
  * Accepts the same filters as the other analytics endpoints (date range, tutors, status, ...).
  */
 export async function GET(request: NextRequest) {
@@ -39,7 +41,11 @@ export async function GET(request: NextRequest) {
         ? await getUtilization(supabase, filters)
         : type === 'students'
           ? await getStudentInsights(supabase, filters)
-          : await getCourseCoverage(supabase, filters)
+          : type === 'course_coverage'
+            ? await getCourseCoverage(supabase, filters)
+            : type === 'tutor_activity'
+              ? await getTutorActivity(supabase, filters)
+              : await getTopics(supabase, filters)
     return NextResponse.json(result)
   } catch (error) {
     return analyticsErrorResponse(error, 'insights')

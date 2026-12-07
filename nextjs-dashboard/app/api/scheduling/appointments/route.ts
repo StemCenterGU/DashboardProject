@@ -104,6 +104,8 @@ export async function POST(request: NextRequest) {
       course_id,
       course_name,
       course_code,
+      focus,
+      course_instructor,
       appointment_date,
       start_time,
       end_time,
@@ -274,6 +276,35 @@ export async function POST(request: NextRequest) {
       }
     }
 
+    // The chosen focus decides the course: it must be an active option, and options tied to a
+    // course fill in course_code and course_name ("MATH141 Calculus 2", as in imported bookings)
+    let courseCode = course_code?.trim() || null
+    let courseName = course_name?.trim() || null
+    const focusText = focus?.trim() || null
+    if (focusText) {
+      const { data: option, error: optionError } = await db
+        .from("course_focus_options")
+        .select("course_code")
+        .eq("focus_label", focusText)
+        .eq("active", true)
+        .limit(1)
+        .maybeSingle()
+      if (optionError) return dbError("POST appointments: focus lookup", optionError)
+      if (!option) {
+        return NextResponse.json({ error: "Choose the course or topic from the list" }, { status: 400 })
+      }
+      if (option.course_code) {
+        courseCode = option.course_code
+        const { data: course } = await db
+          .from("courses")
+          .select("name")
+          .eq("code", option.course_code)
+          .limit(1)
+          .maybeSingle()
+        courseName = course?.name ? `${option.course_code} ${course.name}` : option.course_code
+      }
+    }
+
     const parent_appointment_id = `replica-${randomUUID()}`
     const appointmentsToCreate = dates.map((dateStr) => ({
       appointment_id: isRecurring ? `replica-${randomUUID()}` : parent_appointment_id,
@@ -282,8 +313,10 @@ export async function POST(request: NextRequest) {
       student_name,
       student_email: student_email || null,
       course_id: course_id || null,
-      course_name: course_name || null,
-      course_code: course_code || null,
+      course_name: courseName,
+      course_code: courseCode,
+      focus: focusText,
+      course_instructor: course_instructor?.trim() || null,
       appointment_date: dateStr,
       start_time: start,
       end_time: end,

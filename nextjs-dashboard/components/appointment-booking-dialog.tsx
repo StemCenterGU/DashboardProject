@@ -184,6 +184,11 @@ export function AppointmentBookingDialog({
       setError("Please select at least one purpose for the appointment")
       return
     }
+    // The course/topic is what analytics and reports use; only staff placeholders may skip it
+    if (!courseFocus && !(isPlaceholder && !bookingAsStudent)) {
+      setError("Please choose the course or topic for this appointment")
+      return
+    }
 
     // Validate that the appointment is not in the past
     const today = new Date()
@@ -261,6 +266,8 @@ export function AppointmentBookingDialog({
           is_no_show: !bookingAsStudent && isNoShow,
           notify_client: !bookingAsStudent && notifyClient,
           notes: detailedNotes,
+          focus: courseFocus || undefined,
+          course_instructor: courseInstructor.trim() || undefined,
           attachment_path: attachmentPath,
           recurrence_pattern: !bookingAsStudent && recurrencePattern ? JSON.stringify(recurrencePattern) : undefined,
           recurrence_end_date: !bookingAsStudent && recurrencePattern ? recurrenceEndDate || undefined : undefined,
@@ -615,12 +622,14 @@ export function AppointmentBookingDialog({
               {/* Course Focus */}
               <div>
                 <Label htmlFor="courseFocus">
-                  What is the main focus or topic of this course?
+                  What is the main focus or topic of this course?{" "}
+                  {!(isPlaceholder && !bookingAsStudent) && <span className="text-destructive">*</span>}
                 </Label>
                 <select
                   id="courseFocus"
                   value={courseFocus}
                   onChange={(e) => setCourseFocus(e.target.value)}
+                  required={!(isPlaceholder && !bookingAsStudent)}
                   className="w-full mt-1 rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background focus:outline-none focus:ring-2 focus:ring-ring focus:ring-offset-2"
                 >
                   <option value="">-- please select --</option>

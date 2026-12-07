@@ -314,3 +314,172 @@ export function CourseCoverageView({ data }: { data: any }) {
     </div>
   )
 }
+
+// ---------------------------------------------------------------------------
+
+const STATUS_LABEL: Record<string, { text: string; className: string }> = {
+  active: { text: "Active", className: "bg-brand-100 text-brand-800" },
+  idle: { text: "Scheduled, no sessions", className: "bg-amber-100 text-amber-900" },
+  inactive: { text: "Not scheduled", className: "bg-stone-100 text-stone-700" },
+}
+
+type ActivityFilter = "all" | "active" | "idle" | "inactive"
+
+export function TutorActivityView({ data }: { data: any }) {
+  const [show, setShow] = useState<ActivityFilter>("all")
+  const t = data?.totals
+  const tutors: any[] = data?.tutors ?? []
+  if (!t || tutors.length === 0) return <Empty message="No tutors match these filters." />
+  const visible = show === "all" ? tutors : tutors.filter(r => r.status === show)
+  const options: [ActivityFilter, string, number][] = [
+    ["all", "All tutors", t.tutors],
+    ["active", "Active", t.active],
+    ["idle", "Scheduled, no sessions", t.idle],
+    ["inactive", "Not scheduled", t.inactive],
+  ]
+  return (
+    <div className="space-y-5">
+      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+        <Tile label="Tutors" value={t.tutors} />
+        <Tile label="Active in this range" value={t.active} hint={`${t.sessions} sessions`} />
+        <Tile label="Scheduled but no sessions" value={t.idle} hint="On the weekly schedule" />
+        <Tile label="Not scheduled, no sessions" value={t.inactive} />
+      </div>
+      <div className="flex flex-wrap gap-2" role="group" aria-label="Show tutors">
+        {options.map(([value, label, count]) => (
+          <button
+            key={value}
+            type="button"
+            onClick={() => setShow(value)}
+            aria-pressed={show === value}
+            className={`rounded-full border px-3 py-1 text-sm transition-colors ${show === value ? "border-primary bg-primary text-primary-foreground" : "hover:bg-muted"}`}
+          >
+            {label} <span className="tabular-nums opacity-80">({count})</span>
+          </button>
+        ))}
+      </div>
+      {visible.length === 0 ? (
+        <Empty message="No tutors in this group." />
+      ) : (
+        <div className="max-h-[520px] overflow-auto rounded-md border">
+          <table className="w-full text-sm">
+            <thead className="sticky top-0 bg-muted">
+              <tr>
+                <th className="p-3 text-left font-medium text-muted-foreground">Tutor</th>
+                <th className="p-3 text-right font-medium text-muted-foreground">Weekly hours scheduled</th>
+                <th className="p-3 text-right font-medium text-muted-foreground">Sessions</th>
+                <th className="p-3 text-right font-medium text-muted-foreground">Hours</th>
+                <th className="p-3 text-right font-medium text-muted-foreground">Students</th>
+                <th className="p-3 text-right font-medium text-muted-foreground">Missed</th>
+                <th className="p-3 text-right font-medium text-muted-foreground">Last session</th>
+                <th className="p-3 text-left font-medium text-muted-foreground"><span className="sr-only">Status</span></th>
+              </tr>
+            </thead>
+            <tbody>
+              {visible.map(r => (
+                <tr key={r.tutor_id} className="border-t">
+                  <td className="p-3 font-medium">{r.tutor_name}</td>
+                  <td className="p-3 text-right tabular-nums">{r.weekly_scheduled_hours || "—"}</td>
+                  <td className="p-3 text-right tabular-nums">{r.sessions}</td>
+                  <td className="p-3 text-right tabular-nums">{r.hours}</td>
+                  <td className="p-3 text-right tabular-nums">{r.students}</td>
+                  <td className="p-3 text-right tabular-nums">{r.missed_share === null ? "—" : `${r.missed} (${r.missed_share}%)`}</td>
+                  <td className="p-3 text-right tabular-nums">{r.last_session ? formatDate(r.last_session) : "Never"}</td>
+                  <td className="p-3">
+                    <span className={`whitespace-nowrap rounded px-2 py-0.5 text-xs font-medium ${STATUS_LABEL[r.status].className}`}>
+                      {STATUS_LABEL[r.status].text}
+                    </span>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+      <Note>
+        Weekly hours come from the current availability schedule. Sessions, hours, students and missed sessions count
+        appointments in the selected range (cancellations excluded); the last session is the latest ever.
+      </Note>
+    </div>
+  )
+}
+
+// ---------------------------------------------------------------------------
+
+export function TopicsView({ data }: { data: any }) {
+  const t = data?.totals
+  if (!t || t.appointments === 0) return <Empty message="No appointments in this range." />
+  const subjects: any[] = data.subjects ?? []
+  const topics: any[] = data.topics ?? []
+  const height = Math.max(260, subjects.length * 28 + 40)
+  return (
+    <div className="space-y-5">
+      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+        <Tile label="Appointments" value={t.appointments} />
+        <Tile label="Help with a course" value={t.course_help} hint={`${subjects.length} subjects`} />
+        <Tile label="Other topics" value={t.other_topics} hint="Advising, interviews and similar" />
+        <Tile label="Topic not recorded" value={t.not_recorded} hint={`${t.not_recorded_share}% of appointments`} />
+      </div>
+      <div className="grid gap-6 lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
+        <div>
+          <h3 className="mb-2 text-sm font-medium">Appointments by subject</h3>
+          {subjects.length === 0 ? (
+            <Empty message="No course help in this range." />
+          ) : (
+            <div className="max-h-[520px] overflow-y-auto">
+              <div style={{ height }}>
+                <ResponsiveContainer width="100%" height="100%">
+                  <BarChart data={subjects} layout="vertical" margin={{ left: 8, right: 16 }}>
+                    <CartesianGrid stroke={GRID_COLOR} horizontal={false} />
+                    <XAxis type="number" allowDecimals={false} tick={AXIS_TICK} stroke={GRID_COLOR} />
+                    <YAxis dataKey="subject" type="category" width={60} tick={AXIS_TICK} stroke={GRID_COLOR} interval={0} />
+                    <Tooltip
+                      contentStyle={TOOLTIP_STYLE}
+                      cursor={{ fill: "#fbf4f5" }}
+                      formatter={(value: any, _n: any, props: any) => [
+                        `${value} (${props?.payload?.share}%) across ${props?.payload?.courses} course${props?.payload?.courses === 1 ? "" : "s"}`,
+                        "Appointments",
+                      ]}
+                    />
+                    <Bar dataKey="appointments" fill={PRIMARY} radius={[0, 3, 3, 0]} maxBarSize={22} />
+                  </BarChart>
+                </ResponsiveContainer>
+              </div>
+            </div>
+          )}
+        </div>
+        <div>
+          <h3 className="mb-2 text-sm font-medium">Other topics</h3>
+          {topics.length === 0 ? (
+            <Empty message="Every recorded appointment was for a course." />
+          ) : (
+            <div className="max-h-[520px] overflow-auto rounded-md border">
+              <table className="w-full text-sm">
+                <thead className="sticky top-0 bg-muted">
+                  <tr>
+                    <th className="p-3 text-left font-medium text-muted-foreground">Topic</th>
+                    <th className="p-3 text-right font-medium text-muted-foreground">Appointments</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {topics.map(row => (
+                    <tr key={row.topic} className="border-t">
+                      <td className="p-3">{row.topic}</td>
+                      <td className="p-3 text-right tabular-nums">{row.appointments}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      </div>
+      {t.not_recorded_share >= 10 && (
+        <Note warn>
+          {t.not_recorded} appointments ({t.not_recorded_share}%) have no course or topic recorded. New bookings now
+          require one, so this share should shrink.
+        </Note>
+      )}
+    </div>
+  )
+}

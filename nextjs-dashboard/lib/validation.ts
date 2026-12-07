@@ -58,6 +58,9 @@ export const createAppointmentSchema = z.object({
   course_id: uuidSchema.optional(),
   course_name: z.string().max(255).optional(),
   course_code: z.string().max(50).optional(),
+  /** A course_focus_options label; the server fills in the course from it */
+  focus: z.string().max(500).optional(),
+  course_instructor: z.string().max(255).optional(),
   appointment_date: dateSchema,
   start_time: timeSchema,
   end_time: timeSchema,

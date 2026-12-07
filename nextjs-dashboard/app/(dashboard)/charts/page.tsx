@@ -9,7 +9,7 @@ import { BarChart3, TrendingUp, Users, Calendar, Loader2, AlertCircle, Filter, X
 import { useState, useEffect, useRef } from "react"
 import { PredictiveAnalytics } from "@/components/predictive-analytics"
 import { StatsCard } from "@/components/dashboard"
-import { UtilizationView, StudentsView, CourseCoverageView } from "@/components/analytics/insight-views"
+import { UtilizationView, StudentsView, CourseCoverageView, TutorActivityView, TopicsView } from "@/components/analytics/insight-views"
 import {
   BarChart,
   Bar,
@@ -117,7 +117,7 @@ function daysAgo(n: number) {
 
 const PHASE3_ML_CHARTS = ['extended_forecast', 'course_demand', 'capacity_planning', 'tutor_workload', 'peak_hours_enhanced']
 const COMPARISON_CHARTS = ['time_period_comparison', 'tutor_comparison', 'course_comparison']
-const INSIGHT_CHARTS = ['utilization', 'students', 'course_coverage']
+const INSIGHT_CHARTS = ['utilization', 'students', 'course_coverage', 'tutor_activity', 'topics']
 const HEATMAP_CHARTS = ['day_hour_heatmap', 'tutor_day_heatmap', 'course_timeslot_heatmap']
 
 const CHART_TITLES: Record<string, string> = {
@@ -147,6 +147,8 @@ const CHART_TITLES: Record<string, string> = {
   utilization: 'Booked vs Offered Hours',
   students: 'Repeat and New Students',
   course_coverage: 'Course Demand vs Tutor Coverage',
+  tutor_activity: 'Tutor Activity',
+  topics: 'What Students Come In For',
 }
 
 
@@ -1234,6 +1236,8 @@ export default function ChartsPage() {
       if (!insightData) return null
       if (selectedChart === 'utilization') return <UtilizationView data={insightData} />
       if (selectedChart === 'students') return <StudentsView data={insightData} />
+      if (selectedChart === 'tutor_activity') return <TutorActivityView data={insightData} />
+      if (selectedChart === 'topics') return <TopicsView data={insightData} />
       return <CourseCoverageView data={insightData} />
     }
     return renderRegularChart()
@@ -1852,6 +1856,8 @@ export default function ChartsPage() {
                 <option value="utilization">Booked vs Offered Hours</option>
                 <option value="students">Repeat and New Students</option>
                 <option value="course_coverage">Course Demand vs Tutor Coverage</option>
+                <option value="tutor_activity">Tutor Activity</option>
+                <option value="topics">What Students Come In For</option>
               </optgroup>
               <optgroup label="Heatmaps">
                 <option value="day_hour_heatmap">Day x Hour</option>
