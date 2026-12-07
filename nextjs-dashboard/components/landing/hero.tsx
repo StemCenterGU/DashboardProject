@@ -15,36 +15,36 @@ export function Hero() {
           backgroundSize: "22px 22px",
         }}
       />
-      <div className="mx-auto grid max-w-6xl items-center gap-14 px-5 pb-24 pt-16 sm:px-6 sm:pt-20 lg:grid-cols-[minmax(0,1.05fr)_minmax(0,1fr)] lg:gap-12 lg:px-8 lg:pb-28 lg:pt-24">
+      <div className="mx-auto grid max-w-6xl items-center gap-14 px-5 pb-24 pt-16 sm:px-6 sm:pt-20 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.12fr)] lg:gap-12 lg:px-8 lg:pb-28 lg:pt-24">
         <div className="max-w-xl">
-          <p className="inline-flex items-center gap-2 rounded-full border border-brand-200 bg-brand-50 px-3.5 py-1.5 text-sm font-medium text-brand-800">
+          <p className="inline-flex items-center gap-2 rounded-full border border-brand-200 bg-brand-50 px-3.5 py-1.5 text-lg font-medium text-brand-800">
             <span className="h-1.5 w-1.5 rounded-full bg-primary" aria-hidden="true" />
             Gannon University STEM Center
           </p>
           <h1
             id="hero-title"
-            className="mt-6 text-5xl font-semibold leading-[1.04] tracking-[-0.03em] text-foreground sm:text-6xl lg:text-[3.25rem] xl:text-[3.75rem]"
+            className="mt-6 text-6xl font-semibold leading-[1.04] tracking-[-0.03em] text-foreground sm:text-7xl lg:text-[3.75rem] xl:text-[4.25rem]"
           >
             STEM tutoring,{" "}
             <br className="hidden sm:block" />
             booked in minutes.
           </h1>
-          <p className="mt-6 max-w-xl text-lg leading-relaxed text-stone-700 sm:text-xl">
+          <p className="mt-6 max-w-xl text-xl leading-relaxed text-stone-800 sm:text-2xl">
             See when tutors are available this week, reserve a one-on-one session for your course, and keep
             every booking in one place.
           </p>
           <div className="mt-8 flex flex-col gap-3 sm:flex-row">
-            <Button asChild size="lg" className="h-12 px-7 text-base">
+            <Button asChild size="lg" className="h-12 px-7 text-lg">
               <Link href="/register">
                 Book a session
                 <ArrowRight />
               </Link>
             </Button>
-            <Button asChild size="lg" variant="outline" className="h-12 px-7 text-base">
+            <Button asChild size="lg" variant="outline" className="h-12 px-7 text-lg">
               <Link href="/login">Sign in</Link>
             </Button>
           </div>
-          <p className="mt-5 text-base text-stone-600">
+          <p className="mt-5 text-lg text-stone-800">
             Sign in with your Gannon Google account, or create an account with your email.
           </p>
         </div>

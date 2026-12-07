@@ -16,21 +16,21 @@ export function CtaBand() {
         />
         <div className="relative flex flex-col gap-8 md:flex-row md:items-center md:justify-between">
           <div className="max-w-xl">
-            <h2 id="cta-title" className="[text-wrap:balance] text-3xl font-semibold tracking-tight sm:text-4xl lg:text-[2.75rem]">
+            <h2 id="cta-title" className="[text-wrap:balance] text-4xl font-semibold tracking-tight sm:text-5xl lg:text-[3.25rem]">
               Ready for your next session?
             </h2>
-            <p className="mt-3 text-lg leading-relaxed text-brand-50 lg:text-xl">
+            <p className="mt-3 text-xl leading-relaxed text-brand-50 lg:text-2xl">
               Create an account or sign in with your Gannon Google account to see this week&apos;s open times.
             </p>
           </div>
           <div className="flex flex-col gap-3 sm:flex-row">
-            <Button asChild size="lg" className="h-12 bg-white px-7 text-base text-primary hover:bg-brand-50 focus-visible:ring-white focus-visible:ring-offset-primary">
+            <Button asChild size="lg" className="h-12 bg-white px-7 text-lg text-primary hover:bg-brand-50 focus-visible:ring-white focus-visible:ring-offset-primary">
               <Link href="/register">
                 Book a session
                 <ArrowRight />
               </Link>
             </Button>
-            <Button asChild size="lg" variant="outline" className="h-12 border-white/30 bg-transparent px-7 text-base text-white hover:bg-white/10 hover:text-white focus-visible:ring-white focus-visible:ring-offset-primary">
+            <Button asChild size="lg" variant="outline" className="h-12 border-white/30 bg-transparent px-7 text-lg text-white hover:bg-white/10 hover:text-white focus-visible:ring-white focus-visible:ring-offset-primary">
               <Link href="/login">Sign in</Link>
             </Button>
           </div>

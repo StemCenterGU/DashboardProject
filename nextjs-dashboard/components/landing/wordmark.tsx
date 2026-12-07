@@ -13,14 +13,14 @@ export function Wordmark({ className, inverted = false }: { className?: string; 
     >
       <span
         className={cn(
-          "flex h-9 w-9 items-center justify-center rounded-md text-xs font-bold tracking-wide",
+          "flex h-9 w-9 items-center justify-center rounded-md text-base font-bold tracking-wide",
           inverted ? "bg-white text-primary" : "bg-primary text-primary-foreground",
         )}
         aria-hidden="true"
       >
         GU
       </span>
-      <span className={cn("text-base font-semibold sm:text-[17px] tracking-tight", inverted ? "text-white" : "text-foreground")}>
+      <span className={cn("text-lg font-semibold sm:text-xl tracking-tight", inverted ? "text-white" : "text-foreground")}>
         STEM Center
       </span>
     </Link>

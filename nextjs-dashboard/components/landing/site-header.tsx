@@ -48,7 +48,7 @@ export function SiteHeader() {
               <li key={item.href}>
                 <a
                   href={item.href}
-                  className="rounded-md px-3 py-2 text-[15px] font-medium text-stone-700 transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  className="rounded-md px-3 py-2 text-lg font-medium text-stone-800 transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 >
                   {item.label}
                 </a>
@@ -58,10 +58,10 @@ export function SiteHeader() {
         </nav>
 
         <div className="hidden items-center gap-2 md:flex">
-          <Button asChild variant="ghost" className="text-[15px]">
+          <Button asChild variant="ghost" className="text-lg">
             <Link href="/login">Sign in</Link>
           </Button>
-          <Button asChild className="text-[15px]">
+          <Button asChild className="text-lg">
             <Link href="/register">Create account</Link>
           </Button>
         </div>
@@ -87,7 +87,7 @@ export function SiteHeader() {
                   <a
                     href={item.href}
                     onClick={() => setOpen(false)}
-                    className="block rounded-md px-3 py-3 text-lg font-medium text-foreground hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    className="block rounded-md px-3 py-3 text-xl font-medium text-foreground hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                   >
                     {item.label}
                   </a>
@@ -95,10 +95,10 @@ export function SiteHeader() {
               ))}
             </ul>
             <div className="mt-4 grid grid-cols-2 gap-3 border-t pt-4">
-              <Button asChild variant="outline" size="lg" className="px-4 text-base">
+              <Button asChild variant="outline" size="lg" className="px-4 text-lg">
                 <Link href="/login">Sign in</Link>
               </Button>
-              <Button asChild size="lg" className="px-4 text-base">
+              <Button asChild size="lg" className="px-4 text-lg">
                 <Link href="/register">Create account</Link>
               </Button>
             </div>

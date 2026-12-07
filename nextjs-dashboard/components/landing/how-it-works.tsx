@@ -30,12 +30,12 @@ export function HowItWorks() {
           <div aria-hidden="true" className="absolute left-[16.66%] right-[16.66%] top-5 hidden h-px bg-brand-200 md:block" />
           {STEPS.map((s, i) => (
             <li key={s.title} className="relative flex gap-5 md:flex-col md:items-center md:text-center">
-              <span className="relative z-10 flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-brand-200 bg-white text-base font-semibold text-primary shadow-sm">
+              <span className="relative z-10 flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-brand-200 bg-white text-lg font-semibold text-primary shadow-sm">
                 {i + 1}
               </span>
               <div className="md:mt-6 md:max-w-xs">
-                <h3 className="text-xl font-semibold tracking-tight text-foreground">{s.title}</h3>
-                <p className="mt-2 text-base leading-relaxed text-stone-600 sm:text-lg">{s.text}</p>
+                <h3 className="text-2xl font-semibold tracking-tight text-foreground">{s.title}</h3>
+                <p className="mt-2 text-lg leading-relaxed text-stone-800 sm:text-xl">{s.text}</p>
               </div>
             </li>
           ))}

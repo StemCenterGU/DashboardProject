@@ -52,10 +52,10 @@ export function Faq() {
         <Accordion type="single" collapsible className="w-full border-t">
           {FAQS.map((item, i) => (
             <AccordionItem key={item.q} value={`item-${i}`}>
-              <AccordionTrigger className="rounded-sm py-5 text-left text-lg font-medium text-foreground hover:no-underline hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 [&>svg]:text-muted-foreground">
+              <AccordionTrigger className="rounded-sm py-5 text-left text-xl font-medium text-foreground hover:no-underline hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 [&>svg]:text-muted-foreground">
                 {item.q}
               </AccordionTrigger>
-              <AccordionContent className="pb-5 pr-8 text-base leading-relaxed text-stone-700">
+              <AccordionContent className="pb-5 pr-8 text-lg leading-relaxed text-stone-800">
                 {item.a}
               </AccordionContent>
             </AccordionItem>

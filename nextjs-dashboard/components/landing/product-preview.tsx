@@ -30,7 +30,7 @@ function SlotCell({ slot, extra }: { slot: Slot; extra?: boolean }) {
   if (!slot) return <div className={cn("h-14 rounded-md", hide)} />
   if (slot.kind === "booked") {
     return (
-      <div className={cn(hide, "h-14 items-center rounded-md bg-stone-100 px-2 text-[13px] font-medium text-stone-600")}>
+      <div className={cn(hide, "h-14 items-center rounded-md bg-stone-100 px-2 text-base font-medium text-stone-800")}>
         Booked
       </div>
     )
@@ -39,12 +39,12 @@ function SlotCell({ slot, extra }: { slot: Slot; extra?: boolean }) {
   return (
     <div
       className={cn(
-        hide, "h-14 flex-col justify-center rounded-md border-l-2 px-2 leading-tight",
+        hide, "h-14 flex-col justify-center rounded-md border-l-2 px-1.5 leading-tight",
         mine ? "border-brand-900 bg-primary text-primary-foreground shadow-sm" : "border-primary bg-brand-50 text-brand-900",
       )}
     >
-      <span className="truncate text-[13px] font-semibold">{slot.course}</span>
-      <span className={cn("truncate text-xs", mine ? "text-brand-100" : "text-brand-700/80")}>
+      <span className="truncate text-base font-semibold">{slot.course}</span>
+      <span className={cn("truncate text-[15px]", mine ? "text-brand-100" : "text-brand-700/80")}>
         {mine ? "Yours" : slot.tutor}
       </span>
     </div>
@@ -62,7 +62,7 @@ export function ProductPreview() {
             <span className="h-2.5 w-2.5 rounded-full bg-stone-300" />
             <span className="h-2.5 w-2.5 rounded-full bg-stone-300" />
           </div>
-          <div className="mx-auto flex h-6 w-full max-w-xs items-center justify-center rounded-md border border-stone-200 bg-white text-[13px] text-stone-500">
+          <div className="mx-auto flex h-6 w-full max-w-xs items-center justify-center rounded-md border border-stone-200 bg-white text-base text-stone-700">
             STEM Center &middot; Scheduling
           </div>
           <div className="w-10" />
@@ -71,15 +71,15 @@ export function ProductPreview() {
         <div className="p-4 sm:p-5">
           <div className="mb-4 flex items-center justify-between">
             <div>
-              <p className="text-sm font-semibold text-stone-900">Weekly schedule</p>
-              <p className="text-[13px] text-stone-600">Tutor availability</p>
+              <p className="text-lg font-semibold text-stone-900">Weekly schedule</p>
+              <p className="text-base text-stone-800">Tutor availability</p>
             </div>
             <div className="flex items-center gap-1">
-              <span className="flex h-7 w-7 items-center justify-center rounded-md border border-stone-200 text-stone-600">
+              <span className="flex h-7 w-7 items-center justify-center rounded-md border border-stone-200 text-stone-800">
                 <ChevronLeft className="h-3.5 w-3.5" />
               </span>
-              <span className="rounded-md border border-stone-200 px-2.5 py-1 text-[13px] font-medium text-stone-700">This week</span>
-              <span className="flex h-7 w-7 items-center justify-center rounded-md border border-stone-200 text-stone-600">
+              <span className="rounded-md border border-stone-200 px-2.5 py-1 text-base font-medium text-stone-800">This week</span>
+              <span className="flex h-7 w-7 items-center justify-center rounded-md border border-stone-200 text-stone-800">
                 <ChevronRight className="h-3.5 w-3.5" />
               </span>
             </div>
@@ -89,8 +89,8 @@ export function ProductPreview() {
             <div />
             {DAYS.map((day, i) => (
               <div key={day.d} className={cn("pb-1 text-center", i >= 3 && "hidden sm:block")}>
-                <p className="text-xs font-medium uppercase tracking-wide text-stone-500">{day.d}</p>
-                <p className={cn("text-xs font-semibold", day.d === "Wed" ? "text-primary" : "text-stone-700")}>{day.n}</p>
+                <p className="text-base font-medium uppercase tracking-wide text-stone-700">{day.d}</p>
+                <p className={cn("text-base font-semibold", day.d === "Wed" ? "text-primary" : "text-stone-800")}>{day.n}</p>
               </div>
             ))}
             {GRID.map((row, r) => (
@@ -98,7 +98,7 @@ export function ProductPreview() {
             ))}
           </div>
 
-          <div className="mt-4 flex flex-wrap gap-x-4 gap-y-1 border-t border-stone-100 pt-3 text-[13px] text-stone-600">
+          <div className="mt-4 flex flex-wrap gap-x-4 gap-y-1 border-t border-stone-100 pt-3 text-base text-stone-800">
             <span className="flex items-center gap-1.5"><span className="h-2.5 w-2.5 rounded-sm border-l-2 border-primary bg-brand-50" />Open</span>
             <span className="flex items-center gap-1.5"><span className="h-2.5 w-2.5 rounded-sm bg-stone-200" />Booked</span>
             <span className="flex items-center gap-1.5"><span className="h-2.5 w-2.5 rounded-sm bg-primary" />Your session</span>
@@ -112,16 +112,16 @@ export function ProductPreview() {
           <span className="flex h-7 w-7 items-center justify-center rounded-full bg-brand-100 text-primary">
             <Check className="h-4 w-4" strokeWidth={2.5} />
           </span>
-          <p className="text-base font-semibold text-stone-900">Session booked</p>
+          <p className="text-lg font-semibold text-stone-900">Session booked</p>
         </div>
-        <dl className="mt-3 space-y-1.5 text-sm text-stone-700">
-          <div className="flex items-center gap-2"><CalendarCheck className="h-3.5 w-3.5 text-stone-500" /><dt className="sr-only">Course</dt><dd>Calculus I</dd></div>
-          <div className="flex items-center gap-2"><User className="h-3.5 w-3.5 text-stone-500" /><dt className="sr-only">Tutor</dt><dd>Tutor A.</dd></div>
-          <div className="flex items-center gap-2"><Clock className="h-3.5 w-3.5 text-stone-500" /><dt className="sr-only">Time</dt><dd>Wed &middot; 10:00 &ndash; 11:00 AM</dd></div>
+        <dl className="mt-3 space-y-1.5 text-lg text-stone-800">
+          <div className="flex items-center gap-2"><CalendarCheck className="h-3.5 w-3.5 text-stone-700" /><dt className="sr-only">Course</dt><dd>Calculus I</dd></div>
+          <div className="flex items-center gap-2"><User className="h-3.5 w-3.5 text-stone-700" /><dt className="sr-only">Tutor</dt><dd>Tutor A.</dd></div>
+          <div className="flex items-center gap-2"><Clock className="h-3.5 w-3.5 text-stone-700" /><dt className="sr-only">Time</dt><dd>Wed &middot; 10:00 &ndash; 11:00 AM</dd></div>
         </dl>
         <div className="mt-3 flex gap-2">
-          <span className="flex-1 rounded-md bg-primary py-1.5 text-center text-[13px] font-medium text-primary-foreground">View booking</span>
-          <span className="rounded-md border border-stone-200 px-2.5 py-1.5 text-[13px] font-medium text-stone-600">Cancel</span>
+          <span className="flex-1 rounded-md bg-primary py-1.5 text-center text-base font-medium text-primary-foreground">View booking</span>
+          <span className="rounded-md border border-stone-200 px-2.5 py-1.5 text-base font-medium text-stone-800">Cancel</span>
         </div>
       </div>
     </div>
@@ -131,7 +131,7 @@ export function ProductPreview() {
 function Row({ time, row }: { time: string; row: Slot[] }) {
   return (
     <>
-      <div className="flex h-14 items-start justify-end pr-1 pt-0.5 text-xs font-medium text-stone-500">{time}</div>
+      <div className="flex h-14 items-start justify-end pr-1 pt-0.5 text-base font-medium text-stone-700">{time}</div>
       {row.map((slot, i) => (
         <SlotCell key={i} slot={slot} extra={i >= 3} />
       ))}

@@ -50,8 +50,8 @@ export function Features() {
               <span className="flex h-10 w-10 items-center justify-center rounded-lg border border-brand-100 bg-brand-50 text-primary">
                 <f.icon className="h-5 w-5" aria-hidden="true" />
               </span>
-              <h3 className="mt-5 text-lg font-semibold tracking-tight text-foreground">{f.title}</h3>
-              <p className="mt-2 text-base leading-relaxed text-stone-600">{f.text}</p>
+              <h3 className="mt-5 text-xl font-semibold tracking-tight text-foreground">{f.title}</h3>
+              <p className="mt-2 text-lg leading-relaxed text-stone-800">{f.text}</p>
             </li>
           ))}
         </ul>
