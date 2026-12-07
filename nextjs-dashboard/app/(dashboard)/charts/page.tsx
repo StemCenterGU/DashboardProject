@@ -5,9 +5,10 @@ import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Checkbox } from "@/components/ui/checkbox"
-import { BarChart3, TrendingUp, Users, Calendar, Loader2, AlertCircle, Filter, X, Search, Download, FileText, Image as ImageIcon, FileSpreadsheet, RefreshCw, Clock } from "lucide-react"
+import { BarChart3, TrendingUp, Users, Calendar, Loader2, AlertCircle, Filter, X, Search, FileText, Image as ImageIcon, FileSpreadsheet, RefreshCw, Clock } from "lucide-react"
 import { useState, useEffect, useRef } from "react"
 import { PredictiveAnalytics } from "@/components/predictive-analytics"
+import { StatsCard } from "@/components/dashboard"
 import {
   BarChart,
   Bar,
@@ -36,18 +37,18 @@ interface ChartData {
     min?: number
     max?: number
     // Chart-specific summary fields
-    onlinePercent?: number
+    onlinePercent?: string
     online?: number
     inPerson?: number
-    inPersonPercent?: number
-    walkInPercent?: number
+    inPersonPercent?: string
+    walkInPercent?: string
     walkIn?: number
     scheduled?: number
-    scheduledPercent?: number
-    missedPercent?: number
+    scheduledPercent?: string
+    missedPercent?: string
     missed?: number
     completed?: number
-    completedPercent?: number
+    completedPercent?: string
   }
 }
 
@@ -80,7 +81,68 @@ interface InstructorOption {
   label: string
 }
 
-const COLORS = ['#8884d8', '#82ca9d', '#ffc658', '#ff7300', '#00ff00', '#ff00ff', '#00ffff']
+// Single-hue theme: Gannon maroon, sequential shades for categories, neutral for "other"
+const PRIMARY = '#722a39'
+const COLORS = ['#722a39', '#a14a5b', '#c06f7e', '#d9a0aa', '#ebc9cf']
+const NEUTRAL = '#78716c'
+const GRID_COLOR = '#e7e5e4'
+const AXIS_COLOR = '#78716c'
+const AXIS_TICK = { fill: AXIS_COLOR, fontSize: 12 }
+const TOOLTIP_STYLE = { backgroundColor: '#ffffff', border: '1px solid #e7e5e4', borderRadius: 6, fontSize: 12 }
+
+/** Color for the i-th slice/bar of a categorical chart; anything past the palette is neutral. */
+function seriesColor(index: number) {
+  return index < COLORS.length ? COLORS[index] : NEUTRAL
+}
+
+/** Heatmap cell color: sequential brand-50 -> brand-800 */
+const HEAT_SCALE = ['#fbf4f5', '#f5e4e7', '#ebc9cf', '#d9a0aa', '#c06f7e', '#a14a5b', '#883646', '#722a39', '#5c2230']
+function heatColor(value: number, max: number) {
+  if (max <= 0 || value <= 0) return { backgroundColor: '#ffffff', color: '#a8a29e' }
+  const idx = Math.min(HEAT_SCALE.length - 1, Math.max(1, Math.ceil((value / max) * (HEAT_SCALE.length - 1))))
+  return { backgroundColor: HEAT_SCALE[idx], color: idx >= 5 ? '#ffffff' : '#1c1917' }
+}
+
+/** YYYY-MM-DD in the browser's local timezone (toISOString() would use UTC) */
+function localDate(d: Date) {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+}
+
+function daysAgo(n: number) {
+  const d = new Date()
+  d.setDate(d.getDate() - n)
+  return localDate(d)
+}
+
+const PHASE3_ML_CHARTS = ['extended_forecast', 'course_demand', 'capacity_planning', 'tutor_workload', 'peak_hours_enhanced']
+const COMPARISON_CHARTS = ['time_period_comparison', 'tutor_comparison', 'course_comparison']
+const HEATMAP_CHARTS = ['day_hour_heatmap', 'tutor_day_heatmap', 'course_timeslot_heatmap']
+
+const CHART_TITLES: Record<string, string> = {
+  appointments_per_tutor: 'Appointments per Tutor',
+  hours_per_tutor: 'Hours per Tutor',
+  daily_appointments: 'Daily Appointments',
+  hourly_appointments_dist: 'Hourly Distribution',
+  day_of_week_analytics: 'Appointments by Day of Week',
+  monthly_trends: 'Monthly Trends',
+  appointments_by_status: 'Appointments by Status',
+  online_vs_inperson: 'Online vs In-Person',
+  walk_in_analytics: 'Walk-In vs Scheduled',
+  missed_noshow_analytics: 'Missed / No-Show',
+  course_popularity: 'Course Popularity',
+  instructor_analytics: 'Appointments per Instructor',
+  extended_forecast: '30-Day Forecast',
+  course_demand: 'Course Demand Prediction',
+  capacity_planning: 'Capacity Planning',
+  tutor_workload: 'Tutor Workload Prediction',
+  peak_hours_enhanced: 'Peak Hours',
+  time_period_comparison: 'Last 7 Days vs Previous 7 Days',
+  tutor_comparison: 'Tutor Comparison',
+  course_comparison: 'Course Comparison',
+  day_hour_heatmap: 'Day x Hour Heatmap',
+  tutor_day_heatmap: 'Tutor x Day Heatmap',
+  course_timeslot_heatmap: 'Course x Time Slot Heatmap',
+}
 
 
 
@@ -97,6 +159,9 @@ export default function ChartsPage() {
   const [lastUpdated, setLastUpdated] = useState<Date | null>(null)
   const [todayStats, setTodayStats] = useState<SummaryStats | null>(null)
   const chartContainerRef = useRef<HTMLDivElement>(null)
+  // Incremented per request so a slow, stale response can't overwrite a newer one
+  const chartRequestId = useRef(0)
+  const summaryRequestId = useRef(0)
   
   // Phase 3 state
   const [phase3Data, setPhase3Data] = useState<any>(null)
@@ -131,6 +196,7 @@ export default function ChartsPage() {
   const [courses, setCourses] = useState<Course[]>([])
   const [statusOptions, setStatusOptions] = useState<StatusOption[]>([])
   const [instructorOptions, setInstructorOptions] = useState<InstructorOption[]>([])
+  const [optionsLoading, setOptionsLoading] = useState(true)
 
   // Day of week options
   const DAYS_OF_WEEK = [
@@ -155,62 +221,82 @@ export default function ChartsPage() {
         ])
         if (tutorsRes.ok) {
           const tutorsData = await tutorsRes.json()
-          setTutors(tutorsData)
+          setTutors(Array.isArray(tutorsData) ? tutorsData : [])
         }
         if (coursesRes.ok) {
           const coursesData = await coursesRes.json()
-          setCourses(coursesData)
+          setCourses(Array.isArray(coursesData) ? coursesData : [])
         }
         if (statusesRes.ok) {
           const statusesData = await statusesRes.json()
-          setStatusOptions(statusesData)
+          setStatusOptions(Array.isArray(statusesData) ? statusesData : [])
         }
         if (instructorsRes.ok) {
           const instructorsData = await instructorsRes.json()
-          setInstructorOptions(instructorsData)
+          setInstructorOptions(Array.isArray(instructorsData) ? instructorsData : [])
         }
-      } catch (err) {
-        console.error('Error fetching filter options:', err)
+      } catch {
+        // Filters stay empty; the chart still loads unfiltered
+      } finally {
+        setOptionsLoading(false)
       }
     }
     fetchOptions()
   }, [])
 
   // Calculate date range
-  const getDateRange = () => {
-    if (dateRange === 'custom' && customStartDate && customEndDate) {
+  const getDateRange = (): { start_date?: string; end_date?: string } => {
+    if (dateRange === 'custom') {
+      // Either bound may be left open
       return {
-        start_date: customStartDate,
-        end_date: customEndDate
+        ...(customStartDate ? { start_date: customStartDate } : {}),
+        ...(customEndDate ? { end_date: customEndDate } : {})
       }
     }
 
-    const now = new Date()
+    const today = localDate(new Date())
     switch (dateRange) {
       case "week":
-        return {
-          start_date: new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000).toISOString().split('T')[0],
-          end_date: now.toISOString().split('T')[0]
-        }
+        return { start_date: daysAgo(6), end_date: today }
       case "month":
-        return {
-          start_date: new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000).toISOString().split('T')[0],
-          end_date: now.toISOString().split('T')[0]
-        }
+        return { start_date: daysAgo(29), end_date: today }
       case "year":
-        return {
-          start_date: new Date(now.getTime() - 365 * 24 * 60 * 60 * 1000).toISOString().split('T')[0],
-          end_date: now.toISOString().split('T')[0]
-        }
+        return { start_date: daysAgo(364), end_date: today }
       default:
         return {}
     }
   }
 
+  /** Client-side check so obviously invalid filters show a message instead of a failed request */
+  const getFilterError = (): string | null => {
+    if (dateRange === 'custom' && customStartDate && customEndDate && customStartDate > customEndDate) {
+      return 'The start date must be on or before the end date.'
+    }
+    const min = minDuration === '' ? null : Number(minDuration)
+    const max = maxDuration === '' ? null : Number(maxDuration)
+    if ((min !== null && (!Number.isFinite(min) || min < 0)) || (max !== null && (!Number.isFinite(max) || max < 0))) {
+      return 'Durations must be non-negative numbers.'
+    }
+    if (min !== null && max !== null && min > max) {
+      return 'The minimum duration must not exceed the maximum.'
+    }
+    return null
+  }
+
+  /** All active filters except the chart selection, as URLSearchParams */
+  const buildFilterSearchParams = () => {
+    const params = new URLSearchParams()
+    for (const [key, value] of Object.entries(buildFilterParams())) {
+      if (key === 'dataset' || key === 'chart_type') continue
+      params.set(key, String(value))
+    }
+    return params
+  }
+
   // Build filter params
   const buildFilterParams = () => {
     const dateFilters = getDateRange()
-    const params: any = {
+    const params: Record<string, string> = {
       dataset: selectedChart,
       chart_type: 'bar',
       ...dateFilters
@@ -238,10 +324,10 @@ export default function ChartsPage() {
       params.end_time = endTime
     }
     if (minDuration) {
-      params.min_duration = parseFloat(minDuration).toString()
+      params.min_duration = String(Number(minDuration))
     }
     if (maxDuration) {
-      params.max_duration = parseFloat(maxDuration).toString()
+      params.max_duration = String(Number(maxDuration))
     }
     if (selectedDaysOfWeek.length > 0) {
       params.day_of_week = selectedDaysOfWeek.join(',')
@@ -256,218 +342,136 @@ export default function ChartsPage() {
     return params
   }
 
+  /** Read an error message from a failed response (JSON body, or a status-based fallback) */
+  const responseError = async (response: Response, fallback: string) => {
+    const body = await response.json().catch(() => ({}))
+    if (response.status === 401) return 'Your session has expired. Please sign in again.'
+    if (response.status === 403) return 'You do not have access to analytics.'
+    return body.error || fallback
+  }
+
   // Fetch chart data
   const fetchChartData = async () => {
+    const requestId = ++chartRequestId.current
+    const isCurrent = () => requestId === chartRequestId.current
+
+    const filterError = getFilterError()
+    if (filterError) {
+      setError(filterError)
+      setLoading(false)
+      return
+    }
+
     setLoading(true)
     setError(null)
     try {
-      const params = buildFilterParams()
-      const queryString = new URLSearchParams(params).toString()
+      const filterParams = buildFilterSearchParams()
+      const dateFilters = getDateRange()
+      let url: string
+      let kind: 'phase3' | 'comparison' | 'heatmap' | 'chart'
 
-      // Phase 3: Enhanced ML predictions
-      const phase3MLCharts = ['extended_forecast', 'course_demand', 'capacity_planning', 'tutor_workload', 'peak_hours_enhanced']
-      if (phase3MLCharts.includes(selectedChart)) {
-        // Build clean params without dataset/chart_type for Phase 3 APIs
-        const dateFilters = getDateRange()
-        const cleanParams = new URLSearchParams()
-        if (dateFilters.start_date) cleanParams.set('start_date', dateFilters.start_date)
-        if (dateFilters.end_date) cleanParams.set('end_date', dateFilters.end_date)
-        cleanParams.set('type', selectedChart)
-        if (selectedChart === 'extended_forecast' || selectedChart === 'capacity_planning') {
-          cleanParams.set('days', selectedChart === 'extended_forecast' ? '30' : '7')
-        }
-        
-        const response = await fetch(`/api/analytics/predict?${cleanParams.toString()}`)
-        if (!response.ok) {
-          const errorData = await response.json().catch(() => ({}))
-          throw new Error(errorData.error || `Failed to fetch ${selectedChart} data: ${response.status}`)
-        }
-        const data = await response.json()
-        console.log('Phase 3 ML Data:', data)
-        
-        // Validate data structure
-        if (!data || (data.type && data.type !== selectedChart)) {
-          throw new Error(`Invalid data structure received for ${selectedChart}`)
-        }
-        
-        // Log data structure for debugging
-        console.log(`Phase 3 ${selectedChart} data structure:`, {
-          hasForecast: !!data.forecast,
-          hasPredictions: !!data.predictions,
-          hasRecommendations: !!data.recommendations,
-          hasPeakHours: !!data.peak_hours,
-          forecastLength: data.forecast?.daily_predictions?.length || 0,
-          predictionsLength: data.predictions?.length || 0,
-          recommendationsLength: data.recommendations?.length || 0,
-          peakHoursLength: data.peak_hours?.length || 0
-        })
-        
-        setPhase3Data(data)
-        setChartData(null)
-        setComparisonData(null)
-        setHeatmapData(null)
-        return
-      }
-
-      // Phase 3: Comparative analytics
-      const comparisonCharts = ['time_period_comparison', 'tutor_comparison', 'course_comparison']
-      if (comparisonCharts.includes(selectedChart)) {
-        const compareParams = new URLSearchParams()
-        const dateFilters = getDateRange()
-        
+      if (PHASE3_ML_CHARTS.includes(selectedChart)) {
+        // Predictions only use the date window
+        const params = new URLSearchParams({ type: selectedChart })
+        if (dateFilters.start_date) params.set('start_date', dateFilters.start_date)
+        if (dateFilters.end_date) params.set('end_date', dateFilters.end_date)
+        if (selectedChart === 'extended_forecast') params.set('days', '30')
+        if (selectedChart === 'capacity_planning') params.set('days', '7')
+        url = `/api/analytics/predict?${params.toString()}`
+        kind = 'phase3'
+      } else if (COMPARISON_CHARTS.includes(selectedChart)) {
+        const params = new URLSearchParams()
         if (selectedChart === 'time_period_comparison') {
-          // For time period comparison, use default (last 7 days vs previous 7 days)
-          const endDate = new Date().toISOString().split('T')[0]
-          const period2Start = new Date()
-          period2Start.setDate(period2Start.getDate() - 7)
-          const period1End = new Date(period2Start)
-          period1End.setDate(period1End.getDate() - 1)
-          const period1Start = new Date(period1End)
-          period1Start.setDate(period1Start.getDate() - 7)
-
-          compareParams.set('type', 'time_period')
-          compareParams.set('period1_start', period1Start.toISOString().split('T')[0])
-          compareParams.set('period1_end', period1End.toISOString().split('T')[0])
-          compareParams.set('period2_start', period2Start.toISOString().split('T')[0])
-          compareParams.set('period2_end', endDate)
+          // Last 7 days (including today) vs the 7 days before that
+          params.set('type', 'time_period')
+          params.set('period1_start', daysAgo(13))
+          params.set('period1_end', daysAgo(7))
+          params.set('period2_start', daysAgo(6))
+          params.set('period2_end', daysAgo(0))
         } else if (selectedChart === 'tutor_comparison') {
-          // For tutor comparison, need at least 2 tutors
           if (selectedTutors.length < 2) {
-            throw new Error('Please select at least 2 tutors for comparison')
+            throw new Error('Select at least 2 tutors in Filters to compare them.')
           }
-          compareParams.set('type', 'tutors')
-          compareParams.set('tutor_ids', selectedTutors.join(','))
-          if (dateFilters.start_date) compareParams.set('start_date', dateFilters.start_date)
-          if (dateFilters.end_date) compareParams.set('end_date', dateFilters.end_date)
-        } else if (selectedChart === 'course_comparison') {
-          // For course comparison, need at least 2 courses
+          params.set('type', 'tutors')
+          params.set('tutor_ids', selectedTutors.join(','))
+        } else {
           if (selectedCourses.length < 2) {
-            throw new Error('Please select at least 2 courses for comparison')
+            throw new Error('Select at least 2 courses in Filters to compare them.')
           }
-          compareParams.set('type', 'courses')
-          compareParams.set('course_ids', selectedCourses.join(','))
-          if (dateFilters.start_date) compareParams.set('start_date', dateFilters.start_date)
-          if (dateFilters.end_date) compareParams.set('end_date', dateFilters.end_date)
+          params.set('type', 'courses')
+          params.set('course_ids', selectedCourses.join(','))
         }
-
-        const response = await fetch(`/api/analytics/compare?${compareParams.toString()}`)
-        if (!response.ok) {
-          const errorData = await response.json().catch(() => ({}))
-          throw new Error(errorData.error || `Failed to fetch comparison data: ${response.status}`)
+        if (selectedChart !== 'time_period_comparison') {
+          if (dateFilters.start_date) params.set('start_date', dateFilters.start_date)
+          if (dateFilters.end_date) params.set('end_date', dateFilters.end_date)
         }
-        const data = await response.json()
-        console.log('Comparison Data:', data)
-        setComparisonData(data)
-        setChartData(null)
-        setPhase3Data(null)
-        setHeatmapData(null)
-        return
+        url = `/api/analytics/compare?${params.toString()}`
+        kind = 'comparison'
+      } else if (HEATMAP_CHARTS.includes(selectedChart)) {
+        filterParams.set('type',
+          selectedChart === 'day_hour_heatmap' ? 'day_hour' :
+          selectedChart === 'tutor_day_heatmap' ? 'tutor_day' : 'course_timeslot')
+        url = `/api/analytics/heatmap?${filterParams.toString()}`
+        kind = 'heatmap'
+      } else {
+        filterParams.set('dataset', selectedChart)
+        url = `/api/analytics/chart-data?${filterParams.toString()}`
+        kind = 'chart'
       }
 
-      // Phase 3: Heatmaps
-      const heatmapCharts = ['day_hour_heatmap', 'tutor_day_heatmap', 'course_timeslot_heatmap']
-      if (heatmapCharts.includes(selectedChart)) {
-        const dateFilters = getDateRange()
-        const heatmapParams = new URLSearchParams({
-          type: selectedChart === 'day_hour_heatmap' ? 'day_hour' :
-                selectedChart === 'tutor_day_heatmap' ? 'tutor_day' : 'course_timeslot',
-          ...(dateFilters.start_date ? { start_date: dateFilters.start_date } : {}),
-          ...(dateFilters.end_date ? { end_date: dateFilters.end_date } : {})
-        })
-
-        const response = await fetch(`/api/analytics/heatmap?${heatmapParams.toString()}`)
-        if (!response.ok) {
-          throw new Error(`Failed to fetch heatmap data`)
-        }
-        const data = await response.json()
-        console.log('Heatmap Data:', data)
-        
-        // Validate data structure
-        if (!data || !data.type || !data.data) {
-          throw new Error(`Invalid heatmap data structure received`)
-        }
-        
-        setHeatmapData(data)
-        setChartData(null)
-        setPhase3Data(null)
-        setComparisonData(null)
-        return
-      }
-
-      // Regular charts
-      const response = await fetch(`/api/analytics/chart-data?${queryString}`)
-      
+      const response = await fetch(url)
       if (!response.ok) {
-        const errorData = await response.json().catch(() => ({}))
-        throw new Error(errorData.error || `HTTP ${response.status}: Failed to fetch chart data`)
+        throw new Error(await responseError(response, 'Failed to load chart data'))
       }
-      
       const data = await response.json()
-      
-      if (!data.chart_data) {
-        throw new Error('No chart data in response')
-      }
-      
-      setChartData(data.chart_data)
-      setSummaryStats(data.summary)
+      if (!isCurrent()) return
+
+      setChartData(kind === 'chart' ? data.chart_data ?? null : null)
+      setPhase3Data(kind === 'phase3' ? data : null)
+      setComparisonData(kind === 'comparison' ? data : null)
+      setHeatmapData(kind === 'heatmap' ? data : null)
+      if (kind === 'chart' && data.summary) setSummaryStats(data.summary)
+    } catch (err) {
+      if (!isCurrent()) return
+      setChartData(null)
       setPhase3Data(null)
       setComparisonData(null)
       setHeatmapData(null)
-    } catch (err: any) {
-      const errorMessage = err.message || 'Failed to load chart data'
-      setError(errorMessage)
-      console.error('Error fetching chart data:', err)
+      setError((err as Error).message || 'Failed to load chart data')
     } finally {
-      setLoading(false)
+      if (isCurrent()) setLoading(false)
     }
   }
 
-  // Fetch summary stats
+  // Fetch summary stats (filtered) and today's statistics
   const fetchSummaryStats = async () => {
+    const requestId = ++summaryRequestId.current
+    if (getFilterError()) return
     try {
-      const params = buildFilterParams()
-      const queryString = new URLSearchParams(params).toString()
-      
-      const response = await fetch(`/api/analytics/summary?${queryString}`)
-      if (!response.ok) {
-        console.error('Failed to fetch summary stats:', response.status)
-        return
-      }
-      
-      const data = await response.json()
-      setSummaryStats(data)
+      const today = localDate(new Date())
+      const [filteredRes, todayRes] = await Promise.all([
+        fetch(`/api/analytics/summary?${buildFilterSearchParams().toString()}`),
+        fetch(`/api/analytics/summary?${new URLSearchParams({ start_date: today, end_date: today }).toString()}`),
+      ])
+      if (requestId !== summaryRequestId.current) return
+      if (filteredRes.ok) setSummaryStats(await filteredRes.json())
+      if (todayRes.ok) setTodayStats(await todayRes.json())
       setLastUpdated(new Date())
-    } catch (err) {
-      console.error('Error fetching summary stats:', err)
+    } catch {
+      // Summary cards keep their previous values; the chart area shows request errors
     }
   }
 
-  // Fetch today's statistics
-  const fetchTodayStats = async () => {
-    try {
-      const today = new Date().toISOString().split('T')[0]
-      const params = new URLSearchParams({
-        start_date: today,
-        end_date: today
-      })
-      
-      const response = await fetch(`/api/analytics/summary?${params.toString()}`)
-      if (!response.ok) {
-        console.error('Failed to fetch today stats:', response.status)
-        return
-      }
-      
-      const data = await response.json()
-      setTodayStats(data)
-    } catch (err) {
-      console.error('Error fetching today stats:', err)
-    }
-  }
-
-  useEffect(() => {
+  const refreshAll = () => {
     fetchChartData()
     fetchSummaryStats()
-    fetchTodayStats()
+  }
+  // Auto-refresh must use the latest filters, not the ones captured when it was switched on
+  const refreshAllRef = useRef(refreshAll)
+  refreshAllRef.current = refreshAll
+
+  useEffect(() => {
+    refreshAll()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedChart, dateRange, customStartDate, customEndDate, selectedTutors, selectedCourses, selectedStatuses, isOnline, isWalkIn, startTime, endTime, minDuration, maxDuration, selectedDaysOfWeek, selectedInstructors, isRepeating])
 
@@ -475,11 +479,7 @@ export default function ChartsPage() {
   useEffect(() => {
     if (!autoRefresh) return
 
-    const interval = setInterval(() => {
-      fetchChartData()
-      fetchSummaryStats()
-      fetchTodayStats()
-    }, 30000) // Refresh every 30 seconds
+    const interval = setInterval(() => refreshAllRef.current(), 30000) // Refresh every 30 seconds
 
     return () => clearInterval(interval)
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -489,35 +489,28 @@ export default function ChartsPage() {
   const exportCSV = async () => {
     setExporting('csv')
     try {
-      const params = buildFilterParams()
-      const queryString = new URLSearchParams(params).toString()
-      
-      const response = await fetch(`/api/analytics/export/csv?${queryString}`)
+      const filterError = getFilterError()
+      if (filterError) throw new Error(filterError)
+      const response = await fetch(`/api/analytics/export/csv?${buildFilterSearchParams().toString()}`)
       if (!response.ok) {
-        // Try to get error message from response
-        let errorMessage = 'Failed to export CSV'
-        try {
-          const errorData = await response.json()
-          errorMessage = errorData.error || errorMessage
-        } catch {
-          // If response is not JSON, use status text
-          errorMessage = response.statusText || errorMessage
-        }
-        throw new Error(errorMessage)
+        throw new Error(
+          response.status === 429
+            ? 'Exports are limited to 2 per minute. Please wait a moment and try again.'
+            : await responseError(response, 'Failed to export CSV')
+        )
       }
       
       const blob = await response.blob()
       const url = window.URL.createObjectURL(blob)
       const a = document.createElement('a')
       a.href = url
-      a.download = `appointments_export_${new Date().toISOString().split('T')[0]}.csv`
+      a.download = `appointments_export_${localDate(new Date())}.csv`
       document.body.appendChild(a)
       a.click()
       window.URL.revokeObjectURL(url)
       document.body.removeChild(a)
-    } catch (err: any) {
-      console.error('Error exporting CSV:', err)
-      alert(err.message || 'Failed to export CSV. Please try again.')
+    } catch (err) {
+      alert((err as Error).message || 'Failed to export CSV. Please try again.')
     } finally {
       setExporting(null)
     }
@@ -534,7 +527,7 @@ export default function ChartsPage() {
       
       // Add title
       pdf.setFontSize(18)
-      pdf.text('Analytics Report', 20, 20)
+      pdf.text(`Analytics Report: ${CHART_TITLES[selectedChart] || selectedChart}`, 20, 20)
       
       // Add date
       pdf.setFontSize(10)
@@ -551,13 +544,13 @@ export default function ChartsPage() {
         yPos += 10
         pdf.text(`Total Appointments: ${summaryStats.total_appointments}`, 20, yPos)
         yPos += 7
-        pdf.text(`Total Hours: ${summaryStats.total_hours.toFixed(2)}`, 20, yPos)
+        pdf.text(`Total Hours: ${Number(summaryStats.total_hours || 0).toFixed(1)}`, 20, yPos)
         yPos += 7
         pdf.text(`Active Tutors: ${summaryStats.unique_tutors}`, 20, yPos)
         yPos += 7
         pdf.text(`Unique Courses: ${summaryStats.unique_courses}`, 20, yPos)
         yPos += 7
-        pdf.text(`Average Duration: ${summaryStats.average_duration.toFixed(2)} hours`, 20, yPos)
+        pdf.text(`Average Duration: ${Number(summaryStats.average_duration || 0).toFixed(1)} hours`, 20, yPos)
         yPos += 15
       }
       
@@ -574,11 +567,12 @@ export default function ChartsPage() {
         yPos += 7
         
         // Table rows
-        chartData.labels.forEach((label, index) => {
+        chartData.labels.forEach((rawLabel, index) => {
           if (yPos > pageHeight - 20) {
             pdf.addPage()
             yPos = 20
           }
+          const label = String(rawLabel ?? '')
           const value = chartData.datasets[0]?.data[index] || 0
           pdf.text(label.length > 40 ? label.substring(0, 40) + '...' : label, 20, yPos)
           pdf.text(value.toString(), 100, yPos)
@@ -609,15 +603,14 @@ export default function ChartsPage() {
               pdf.addImage(imgData, 'PNG', 20, 20, imgWidth, imgHeight)
             }
           }
-        } catch (err) {
-          console.error('Error capturing chart image:', err)
+        } catch {
+          // The PDF is still useful without the chart image
         }
       }
       
-      pdf.save(`analytics_report_${new Date().toISOString().split('T')[0]}.pdf`)
-    } catch (err) {
-      console.error('Error exporting PDF:', err)
-      alert('Failed to export PDF. Please install packages: npm install jspdf html2canvas')
+      pdf.save(`analytics_report_${localDate(new Date())}.pdf`)
+    } catch {
+      alert('Failed to export PDF. Please try again.')
     } finally {
       setExporting(null)
     }
@@ -640,13 +633,12 @@ export default function ChartsPage() {
       const url = canvas.toDataURL('image/png')
       const a = document.createElement('a')
       a.href = url
-      a.download = `chart_${selectedChart}_${new Date().toISOString().split('T')[0]}.png`
+      a.download = `chart_${selectedChart}_${localDate(new Date())}.png`
       document.body.appendChild(a)
       a.click()
       document.body.removeChild(a)
-    } catch (err) {
-      console.error('Error exporting chart image:', err)
-      alert('Failed to export chart image. Please install packages: npm install html2canvas')
+    } catch {
+      alert('Failed to export the chart image. Please try again.')
     } finally {
       setExporting(null)
     }
@@ -656,11 +648,15 @@ export default function ChartsPage() {
   const getRechartsData = () => {
     if (!chartData) return []
     
-    return chartData.labels.map((label, index) => ({
-      name: label.length > 20 ? label.substring(0, 20) + '...' : label,
-      value: chartData.datasets[0]?.data[index] || 0,
-      fullName: label
-    }))
+    return (chartData.labels || []).map((rawLabel, index) => {
+      const label = String(rawLabel ?? '')
+      const value = Number(chartData.datasets?.[0]?.data?.[index])
+      return {
+        name: label.length > 20 ? label.substring(0, 20) + '...' : label,
+        value: Number.isFinite(value) ? value : 0,
+        fullName: label
+      }
+    })
   }
 
   const rechartsData = getRechartsData()
@@ -718,12 +714,510 @@ export default function ChartsPage() {
     return count
   }
 
+  const isHorizontalBarChart = ['appointments_per_tutor', 'hours_per_tutor', 'instructor_analytics'].includes(selectedChart)
+    || (selectedChart === 'course_popularity' && courseViewType === 'bar')
+  const isPieChart = ['appointments_by_status', 'online_vs_inperson', 'walk_in_analytics', 'missed_noshow_analytics'].includes(selectedChart)
+    || (selectedChart === 'course_popularity' && courseViewType === 'pie')
+  const valueLabel = selectedChart === 'hours_per_tutor' ? 'Hours' : 'Appointments'
+
+  /** Hourly chart: trim the empty hours before the first and after the last appointment */
+  const hourlyData = (() => {
+    if (selectedChart !== 'hourly_appointments_dist') return rechartsData
+    const first = rechartsData.findIndex(d => d.value > 0)
+    if (first === -1) return rechartsData
+    let last = rechartsData.length - 1
+    while (last > first && rechartsData[last].value === 0) last--
+    return rechartsData.slice(first, last + 1)
+  })()
+
+  const renderRegularChart = () => {
+    const allZero = rechartsData.every(d => d.value === 0)
+    if (rechartsData.length === 0 || allZero) {
+      return (
+        <EmptyState
+          title="No appointments match these filters"
+          message="Try a wider date range or clear some filters."
+        />
+      )
+    }
+
+    if (selectedChart === 'course_popularity' && courseViewType === 'table') {
+      const maxValue = courseData[0]?.value || 1
+      return (
+        <div className="space-y-3">
+          <div className="max-h-[480px] overflow-auto rounded-md border">
+            <table className="w-full text-sm">
+              <thead className="sticky top-0 bg-muted">
+                <tr>
+                  <th className="p-3 text-left font-medium text-muted-foreground">Rank</th>
+                  <th className="p-3 text-left font-medium text-muted-foreground">Course</th>
+                  <th className="p-3 text-right font-medium text-muted-foreground">Appointments</th>
+                  <th className="p-3 text-right font-medium text-muted-foreground">Share</th>
+                  <th className="w-32 p-3"><span className="sr-only">Relative size</span></th>
+                </tr>
+              </thead>
+              <tbody>
+                {courseData.map((course, index) => (
+                  <tr key={course.fullName} className="border-t">
+                    <td className="p-3 tabular-nums text-muted-foreground">{index + 1}</td>
+                    <td className="p-3 font-medium">{course.fullName}</td>
+                    <td className="p-3 text-right font-semibold tabular-nums">{course.value}</td>
+                    <td className="p-3 text-right tabular-nums text-muted-foreground">{course.percentage}%</td>
+                    <td className="p-3">
+                      <div className="h-2 overflow-hidden rounded-full bg-muted">
+                        <div className="h-full rounded-full bg-primary" style={{ width: `${(course.value / maxValue) * 100}%` }} />
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <p className="text-center text-sm text-muted-foreground">
+            {chartData?.summary?.total || 0} appointments across {courseData.length} courses
+          </p>
+        </div>
+      )
+    }
+
+    if (isPieChart) {
+      const pieData = selectedChart === 'course_popularity' ? courseData : rechartsData.filter(d => d.value > 0)
+      const pieTotal = pieData.reduce((sum, d) => sum + d.value, 0)
+      return (
+        <div className="h-[340px]">
+          <ResponsiveContainer width="100%" height="100%">
+            <PieChart>
+              <Pie
+                data={pieData}
+                cx="50%"
+                cy="45%"
+                outerRadius={110}
+                innerRadius={selectedChart === 'course_popularity' ? 0 : 55}
+                dataKey="value"
+                nameKey="fullName"
+                stroke="#ffffff"
+                strokeWidth={2}
+                isAnimationActive={false}
+              >
+                {pieData.map((entry, index) => (
+                  <Cell key={entry.fullName} fill={seriesColor(index)} />
+                ))}
+              </Pie>
+              <Tooltip
+                contentStyle={TOOLTIP_STYLE}
+                formatter={(value: any, _name: any, props: any) => {
+                  const share = pieTotal > 0 ? ((Number(value) / pieTotal) * 100).toFixed(1) : '0.0'
+                  return [`${value} (${share}%)`, props?.payload?.fullName]
+                }}
+              />
+              <Legend
+                wrapperStyle={{ fontSize: 12, color: AXIS_COLOR }}
+                formatter={(value: any) => String(value).length > 28 ? `${String(value).slice(0, 28)}...` : value}
+              />
+            </PieChart>
+          </ResponsiveContainer>
+        </div>
+      )
+    }
+
+    if (isHorizontalBarChart) {
+      const barData = selectedChart === 'course_popularity' ? courseData : rechartsData
+      const height = Math.max(300, barData.length * 28 + 40)
+      return (
+        <div className="max-h-[560px] overflow-y-auto">
+          <div style={{ height }}>
+            <ResponsiveContainer width="100%" height="100%">
+              <BarChart data={barData} layout="vertical" margin={{ left: 8, right: 16 }}>
+                <CartesianGrid stroke={GRID_COLOR} horizontal={false} />
+                <XAxis type="number" allowDecimals={selectedChart === 'hours_per_tutor'} tick={AXIS_TICK} stroke={GRID_COLOR} />
+                <YAxis dataKey="name" type="category" width={160} tick={AXIS_TICK} stroke={GRID_COLOR} interval={0} />
+                <Tooltip
+                  contentStyle={TOOLTIP_STYLE}
+                  cursor={{ fill: '#fbf4f5' }}
+                  formatter={(value: any) => [value, valueLabel]}
+                  labelFormatter={(label: any, payload: any) => payload?.[0]?.payload?.fullName ?? label}
+                />
+                <Bar dataKey="value" name={valueLabel} fill={PRIMARY} radius={[0, 3, 3, 0]} maxBarSize={22} />
+              </BarChart>
+            </ResponsiveContainer>
+          </div>
+        </div>
+      )
+    }
+
+    if (selectedChart === 'daily_appointments' || selectedChart === 'monthly_trends') {
+      return (
+        <div className="h-[340px]">
+          <ResponsiveContainer width="100%" height="100%">
+            <LineChart data={rechartsData} margin={{ left: 0, right: 16, top: 8 }}>
+              <CartesianGrid stroke={GRID_COLOR} vertical={false} />
+              <XAxis dataKey="name" tick={AXIS_TICK} stroke={GRID_COLOR} angle={-35} textAnchor="end" height={70} minTickGap={8} />
+              <YAxis allowDecimals={false} tick={AXIS_TICK} stroke={GRID_COLOR} />
+              <Tooltip contentStyle={TOOLTIP_STYLE} formatter={(value: any) => [value, 'Appointments']} />
+              <Line
+                type="monotone"
+                dataKey="value"
+                name="Appointments"
+                stroke={PRIMARY}
+                strokeWidth={2}
+                dot={rechartsData.length <= 40 ? { r: 3, fill: PRIMARY } : false}
+                isAnimationActive={false}
+              />
+            </LineChart>
+          </ResponsiveContainer>
+        </div>
+      )
+    }
+
+    // Vertical bars: day of week, hourly distribution
+    const barData = selectedChart === 'hourly_appointments_dist' ? hourlyData : rechartsData
+    const angled = barData.length > 8
+    return (
+      <div className="h-[340px]">
+        <ResponsiveContainer width="100%" height="100%">
+          <BarChart data={barData} margin={{ left: 0, right: 16, top: 8 }}>
+            <CartesianGrid stroke={GRID_COLOR} vertical={false} />
+            <XAxis dataKey="name" tick={AXIS_TICK} stroke={GRID_COLOR} interval={0} angle={angled ? -35 : 0} textAnchor={angled ? 'end' : 'middle'} height={angled ? 60 : 30} />
+            <YAxis allowDecimals={false} tick={AXIS_TICK} stroke={GRID_COLOR} />
+            <Tooltip contentStyle={TOOLTIP_STYLE} cursor={{ fill: '#fbf4f5' }} formatter={(value: any) => [value, valueLabel]} />
+            <Bar dataKey="value" name={valueLabel} fill={PRIMARY} radius={[3, 3, 0, 0]} maxBarSize={48} />
+          </BarChart>
+        </ResponsiveContainer>
+      </div>
+    )
+  }
+
+  const renderHeatmap = () => {
+    const columns: (string | number)[] = heatmapData?.columns
+      ?? (heatmapData?.type === 'day_hour' ? Array.from({ length: 24 }, (_, i) => i)
+        : heatmapData?.type === 'tutor_day' ? ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday']
+        : ['8:00-10:00', '10:00-12:00', '12:00-14:00', '14:00-16:00', '16:00-18:00', '18:00-20:00', '20:00-22:00'])
+    const rows: any[] = Array.isArray(heatmapData?.data) ? heatmapData.data : []
+    const max = Number(heatmapData?.max_value) || 0
+    if (rows.length === 0 || max <= 0) {
+      return (
+        <EmptyState
+          title="No appointments to map"
+          message="Try a wider date range or clear some filters."
+        />
+      )
+    }
+    const rowKey = heatmapData.type === 'day_hour' ? 'day' : heatmapData.type === 'tutor_day' ? 'tutor' : 'course'
+    const columnLabel = (col: string | number) =>
+      typeof col === 'number' ? `${col}` : heatmapData.type === 'tutor_day' ? String(col).slice(0, 3) : String(col)
+    return (
+      <div className="space-y-3">
+        <div className="max-h-[520px] overflow-auto rounded-md border">
+          <table className="w-full border-collapse text-xs">
+            <thead className="sticky top-0 bg-background">
+              <tr>
+                <th className="border-b p-2 text-left font-medium text-muted-foreground">
+                  {rowKey === 'day' ? 'Day' : rowKey === 'tutor' ? 'Tutor' : 'Course'}
+                </th>
+                {columns.map(col => (
+                  <th key={col} className="border-b p-2 text-center font-medium text-muted-foreground">
+                    {columnLabel(col)}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((row, idx) => (
+                <tr key={`${row[rowKey]}-${idx}`}>
+                  <td className="whitespace-nowrap border-b p-2 font-medium">{row[rowKey]}</td>
+                  {columns.map(col => {
+                    const value = Number(row[col]) || 0
+                    return (
+                      <td
+                        key={col}
+                        className="border border-white p-2 text-center tabular-nums"
+                        style={heatColor(value, max)}
+                        title={`${row[rowKey]}, ${col}: ${value}`}
+                      >
+                        {value || ''}
+                      </td>
+                    )
+                  })}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+        <div className="flex items-center justify-end gap-2 text-xs text-muted-foreground">
+          <span>0</span>
+          <div className="flex">
+            {HEAT_SCALE.map(color => (
+              <span key={color} className="h-3 w-5" style={{ backgroundColor: color }} />
+            ))}
+          </div>
+          <span>{max}</span>
+          {heatmapData.type === 'day_hour' && <span>(columns are start hour, 24h)</span>}
+        </div>
+      </div>
+    )
+  }
+
+  const renderComparison = () => {
+    if (!comparisonData) return null
+    if (selectedChart === 'time_period_comparison') {
+      const c = comparisonData.comparison ?? {}
+      const pctChange: number | null = c.appointment_change_percentage ?? null
+      const diff: number = c.appointment_difference ?? 0
+      const changeColor = pctChange === null || pctChange === 0 ? 'text-foreground' : pctChange > 0 ? 'text-brand-700' : 'text-destructive'
+      const periods: [string, any][] = [['Previous 7 days', comparisonData.period1], ['Last 7 days', comparisonData.period2]]
+      return (
+        <div className="space-y-4">
+          <div className="grid gap-4 sm:grid-cols-2">
+            {periods.map(([label, period]) => (
+              <div key={label} className="rounded-md border p-4">
+                <p className="text-sm font-medium">{label}</p>
+                <p className="text-xs text-muted-foreground">{period?.start} to {period?.end}</p>
+                <p className="mt-3 text-2xl font-semibold tabular-nums">{period?.stats?.total_appointments ?? 0}</p>
+                <p className="text-xs text-muted-foreground">
+                  appointments · {period?.stats?.total_hours ?? 0} hours · {period?.stats?.unique_tutors ?? 0} tutors
+                </p>
+              </div>
+            ))}
+          </div>
+          <div className="rounded-md bg-muted p-4">
+            <p className="text-sm font-medium">Change</p>
+            <p className={`text-2xl font-semibold tabular-nums ${changeColor}`}>
+              {pctChange === null ? 'n/a' : `${pctChange > 0 ? '+' : ''}${pctChange}%`}
+            </p>
+            <p className="text-sm text-muted-foreground">
+              {diff > 0 ? '+' : ''}{diff} appointments
+              {pctChange === null && ' (no appointments in the previous period)'}
+            </p>
+          </div>
+        </div>
+      )
+    }
+
+    const rows = (comparisonData.comparisons ?? []).map((comp: any) => ({
+      name: comp.tutor_name || (comp.course_code ? `${comp.course_code} ${comp.course_name}` : comp.course_name),
+      appointments: comp.stats?.total_appointments ?? 0,
+      hours: comp.stats?.total_hours ?? 0,
+    }))
+    if (rows.length === 0 || rows.every((r: any) => r.appointments === 0)) {
+      return (
+        <EmptyState
+          title="No appointments for this selection"
+          message={`None of the selected ${selectedChart === 'tutor_comparison' ? 'tutors' : 'courses'} have appointments in this date range.`}
+        />
+      )
+    }
+    return (
+      <div className="h-[360px]">
+        <ResponsiveContainer width="100%" height="100%">
+          <BarChart data={rows} margin={{ left: 0, right: 16, top: 8 }}>
+            <CartesianGrid stroke={GRID_COLOR} vertical={false} />
+            <XAxis dataKey="name" tick={AXIS_TICK} stroke={GRID_COLOR} interval={0} angle={-30} textAnchor="end" height={80} />
+            <YAxis tick={AXIS_TICK} stroke={GRID_COLOR} />
+            <Tooltip contentStyle={TOOLTIP_STYLE} cursor={{ fill: '#fbf4f5' }} />
+            <Legend wrapperStyle={{ fontSize: 12, color: AXIS_COLOR }} />
+            <Bar dataKey="appointments" name="Appointments" fill={COLORS[0]} radius={[3, 3, 0, 0]} maxBarSize={40} />
+            <Bar dataKey="hours" name="Hours" fill={COLORS[2]} radius={[3, 3, 0, 0]} maxBarSize={40} />
+          </BarChart>
+        </ResponsiveContainer>
+      </div>
+    )
+  }
+
+  const renderPrediction = () => {
+    if (!phase3Data) return null
+    const windowNote = phase3Data.window
+      ? `Based on appointments from ${phase3Data.window.start_date} to ${phase3Data.window.end_date}`
+      : null
+    const noHistory = (
+      <EmptyState
+        title="Not enough history"
+        message="There are no appointments in the selected window. Choose a date range that includes appointments."
+      />
+    )
+
+    if (selectedChart === 'extended_forecast') {
+      const forecast = phase3Data.forecast
+      if (!forecast || !forecast.daily_predictions?.length) return noHistory
+      return (
+        <div className="space-y-4">
+          <div className="grid gap-4 sm:grid-cols-3">
+            <div className="rounded-md border p-4">
+              <p className="text-xs text-muted-foreground">Total predicted</p>
+              <p className="text-2xl font-semibold tabular-nums text-primary">{forecast.total_predicted}</p>
+            </div>
+            <div className="rounded-md border p-4">
+              <p className="text-xs text-muted-foreground">Average per day</p>
+              <p className="text-2xl font-semibold tabular-nums">{forecast.average_daily}</p>
+            </div>
+            <div className="rounded-md border p-4">
+              <p className="text-xs text-muted-foreground">Trend</p>
+              <p className="text-2xl font-semibold capitalize">{forecast.trend}</p>
+            </div>
+          </div>
+          <div className="h-[300px]">
+            <ResponsiveContainer width="100%" height="100%">
+              <LineChart data={forecast.daily_predictions} margin={{ left: 0, right: 16, top: 8 }}>
+                <CartesianGrid stroke={GRID_COLOR} vertical={false} />
+                <XAxis dataKey="date" tick={AXIS_TICK} stroke={GRID_COLOR} angle={-35} textAnchor="end" height={70} minTickGap={8} />
+                <YAxis allowDecimals={false} tick={AXIS_TICK} stroke={GRID_COLOR} />
+                <Tooltip contentStyle={TOOLTIP_STYLE} formatter={(value: any) => [value, 'Predicted appointments']} />
+                <Line type="monotone" dataKey="predicted" stroke={PRIMARY} strokeWidth={2} dot={false} isAnimationActive={false} />
+              </LineChart>
+            </ResponsiveContainer>
+          </div>
+          {windowNote && <p className="text-xs text-muted-foreground">{windowNote}</p>}
+        </div>
+      )
+    }
+
+    if (selectedChart === 'course_demand' || selectedChart === 'tutor_workload') {
+      const isCourse = selectedChart === 'course_demand'
+      const rows: any[] = phase3Data.predictions ?? []
+      if (rows.length === 0) return noHistory
+      const height = Math.max(300, rows.length * 28 + 40)
+      return (
+        <div className="space-y-2">
+          <div className="max-h-[560px] overflow-y-auto">
+            <div style={{ height }}>
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart data={rows} layout="vertical" margin={{ left: 8, right: 16 }}>
+                  <CartesianGrid stroke={GRID_COLOR} horizontal={false} />
+                  <XAxis type="number" allowDecimals={false} tick={AXIS_TICK} stroke={GRID_COLOR} />
+                  <YAxis dataKey={isCourse ? 'course_name' : 'tutor_name'} type="category" width={180} tick={AXIS_TICK} stroke={GRID_COLOR} interval={0} />
+                  <Tooltip
+                    contentStyle={TOOLTIP_STYLE}
+                    cursor={{ fill: '#fbf4f5' }}
+                    formatter={(value: any) => [value, isCourse ? 'Predicted appointments (next period)' : 'Predicted appointments (next week)']}
+                  />
+                  <Bar dataKey="predicted_appointments" fill={PRIMARY} radius={[0, 3, 3, 0]} maxBarSize={22} />
+                </BarChart>
+              </ResponsiveContainer>
+            </div>
+          </div>
+          {windowNote && <p className="text-xs text-muted-foreground">{windowNote}</p>}
+        </div>
+      )
+    }
+
+    if (selectedChart === 'peak_hours_enhanced') {
+      const hours: any[] = phase3Data.peak_hours ?? []
+      const first = hours.findIndex(h => h.predicted_count > 0)
+      if (first === -1) return noHistory
+      let last = hours.length - 1
+      while (last > first && hours[last].predicted_count === 0) last--
+      const data = hours.slice(first, last + 1).map(h => ({
+        ...h,
+        label: `${h.hour % 12 === 0 ? 12 : h.hour % 12}${h.hour < 12 ? 'am' : 'pm'}`,
+      }))
+      return (
+        <div className="space-y-2">
+          <div className="h-[320px]">
+            <ResponsiveContainer width="100%" height="100%">
+              <BarChart data={data} margin={{ left: 0, right: 16, top: 8 }}>
+                <CartesianGrid stroke={GRID_COLOR} vertical={false} />
+                <XAxis dataKey="label" tick={AXIS_TICK} stroke={GRID_COLOR} interval={0} />
+                <YAxis allowDecimals={false} tick={AXIS_TICK} stroke={GRID_COLOR} />
+                <Tooltip
+                  contentStyle={TOOLTIP_STYLE}
+                  cursor={{ fill: '#fbf4f5' }}
+                  formatter={(value: any, _n: any, props: any) => [value, props?.payload?.is_peak ? 'Appointments (peak hour)' : 'Appointments']}
+                />
+                <Bar dataKey="predicted_count" radius={[3, 3, 0, 0]} maxBarSize={40}>
+                  {data.map(entry => (
+                    <Cell key={entry.hour} fill={entry.is_peak ? COLORS[0] : COLORS[3]} />
+                  ))}
+                </Bar>
+              </BarChart>
+            </ResponsiveContainer>
+          </div>
+          <div className="flex flex-wrap items-center gap-4 text-xs text-muted-foreground">
+            <span className="flex items-center gap-1"><span className="h-3 w-3 rounded-sm" style={{ backgroundColor: COLORS[0] }} /> Peak hour (20%+ above average)</span>
+            <span className="flex items-center gap-1"><span className="h-3 w-3 rounded-sm" style={{ backgroundColor: COLORS[3] }} /> Other hours</span>
+          </div>
+          {windowNote && <p className="text-xs text-muted-foreground">{windowNote}</p>}
+        </div>
+      )
+    }
+
+    // capacity_planning
+    const recs: any[] = phase3Data.recommendations ?? []
+    if (recs.length === 0) return noHistory
+    return (
+      <div className="space-y-3">
+        <p className="text-sm text-muted-foreground">
+          {phase3Data.current_tutor_count} tutor{phase3Data.current_tutor_count === 1 ? '' : 's'} had appointments in the window. Capacity assumes 8 appointments per tutor per day.
+        </p>
+        <div className="max-h-[480px] space-y-2 overflow-y-auto">
+          {recs.map(rec => (
+            <div key={rec.date} className="rounded-md border p-4">
+              <div className="flex items-start justify-between gap-4">
+                <div>
+                  <p className="font-medium">{rec.date}</p>
+                  <p className="text-sm text-muted-foreground">{rec.reason}</p>
+                </div>
+                <span className={`shrink-0 rounded px-2 py-0.5 text-xs font-medium ${
+                  rec.recommendation === 'increase' ? 'bg-brand-100 text-brand-800' :
+                  rec.recommendation === 'decrease' ? 'bg-stone-100 text-stone-700' :
+                  'bg-muted text-muted-foreground'
+                }`}>
+                  {rec.recommendation === 'increase' ? 'Add tutors' : rec.recommendation === 'decrease' ? 'Reduce tutors' : 'Maintain'}
+                </span>
+              </div>
+              <div className="mt-3 grid grid-cols-3 gap-4 text-sm">
+                <div>
+                  <p className="text-xs text-muted-foreground">Predicted</p>
+                  <p className="font-medium tabular-nums">{rec.predicted_appointments}</p>
+                </div>
+                <div>
+                  <p className="text-xs text-muted-foreground">Recommended tutors</p>
+                  <p className="font-medium tabular-nums">{rec.recommended_tutors}</p>
+                </div>
+                <div>
+                  <p className="text-xs text-muted-foreground">Utilization</p>
+                  <p className="font-medium tabular-nums">{rec.utilization_rate}%</p>
+                </div>
+              </div>
+            </div>
+          ))}
+        </div>
+        {windowNote && <p className="text-xs text-muted-foreground">{windowNote}</p>}
+      </div>
+    )
+  }
+
+  const renderVisualization = () => {
+    if (loading) {
+      return (
+        <div className="flex h-[300px] items-center justify-center">
+          <Loader2 className="h-8 w-8 animate-spin text-muted-foreground" aria-label="Loading" />
+        </div>
+      )
+    }
+    if (error) {
+      return (
+        <div className="flex h-[300px] items-center justify-center">
+          <div className="space-y-2 text-center">
+            <AlertCircle className="mx-auto h-8 w-8 text-destructive" aria-hidden="true" />
+            <p className="max-w-sm text-sm font-medium text-destructive">{error}</p>
+            <Button onClick={refreshAll} variant="outline" size="sm" className="mt-2">
+              Retry
+            </Button>
+          </div>
+        </div>
+      )
+    }
+    if (HEATMAP_CHARTS.includes(selectedChart)) return heatmapData ? renderHeatmap() : null
+    if (COMPARISON_CHARTS.includes(selectedChart)) return renderComparison()
+    if (PHASE3_ML_CHARTS.includes(selectedChart)) return renderPrediction()
+    return renderRegularChart()
+  }
+
   return (
     <div className="container mx-auto p-6 space-y-6">
       {/* Header */}
       <div className="flex items-center justify-between">
         <div>
-          <h1 className="text-3xl font-bold">Analytics & Charts</h1>
+          <h1 className="text-3xl font-bold tracking-tight">Analytics &amp; Charts</h1>
           <p className="text-muted-foreground">View analytics and data visualizations</p>
         </div>
         <div className="flex gap-2">
@@ -739,9 +1233,6 @@ export default function ChartsPage() {
                 {activeFiltersCount()}
               </span>
             )}
-          </Button>
-          <Button onClick={fetchChartData} variant="outline" disabled={loading}>
-            {loading ? <Loader2 className="h-4 w-4 animate-spin" /> : "Refresh"}
           </Button>
         </div>
       </div>
@@ -777,9 +1268,9 @@ export default function ChartsPage() {
                   className="h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-ring"
                 >
                   <option value="all">All Time</option>
-                  <option value="week">Last Week</option>
-                  <option value="month">Last Month</option>
-                  <option value="year">Last Year</option>
+                  <option value="week">Last 7 Days</option>
+                  <option value="month">Last 30 Days</option>
+                  <option value="year">Last 12 Months</option>
                   <option value="custom">Custom Range</option>
                 </select>
                 {dateRange === 'custom' && (
@@ -787,15 +1278,17 @@ export default function ChartsPage() {
                     <Input
                       type="date"
                       value={customStartDate}
+                      max={customEndDate || undefined}
                       onChange={(e) => setCustomStartDate(e.target.value)}
-                      placeholder="Start Date"
+                      aria-label="Start date"
                       className="flex-1"
                     />
                     <Input
                       type="date"
                       value={customEndDate}
+                      min={customStartDate || undefined}
                       onChange={(e) => setCustomEndDate(e.target.value)}
-                      placeholder="End Date"
+                      aria-label="End date"
                       className="flex-1"
                     />
                   </div>
@@ -961,7 +1454,7 @@ export default function ChartsPage() {
                     </div>
                   </div>
                 ) : (
-                  <p className="text-xs text-muted-foreground">Loading statuses...</p>
+                  <p className="text-xs text-muted-foreground">{optionsLoading ? 'Loading statuses...' : 'No statuses available'}</p>
                 )}
               </div>
 
@@ -1164,7 +1657,7 @@ export default function ChartsPage() {
                     </div>
                   </div>
                 ) : (
-                  <p className="text-xs text-muted-foreground">Loading instructors...</p>
+                  <p className="text-xs text-muted-foreground">{optionsLoading ? 'Loading instructors...' : 'No instructors available'}</p>
                 )}
               </div>
 
@@ -1189,292 +1682,273 @@ export default function ChartsPage() {
       )}
 
       {/* Controls and Status */}
-      <div className="flex items-center justify-between mb-4">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-4">
           <Button
             variant={autoRefresh ? "default" : "outline"}
             size="sm"
             onClick={() => setAutoRefresh(!autoRefresh)}
-            className="flex items-center gap-2"
+            aria-pressed={autoRefresh}
           >
-            <RefreshCw className={`h-4 w-4 ${autoRefresh ? 'animate-spin' : ''}`} />
-            Auto-Refresh {autoRefresh ? 'ON' : 'OFF'}
+            Auto-refresh {autoRefresh ? 'on' : 'off'}
           </Button>
           {lastUpdated && (
             <div className="flex items-center gap-2 text-sm text-muted-foreground">
-              <Clock className="h-4 w-4" />
-              Last updated: {lastUpdated.toLocaleTimeString()}
+              <Clock className="h-4 w-4" aria-hidden="true" />
+              Last updated {lastUpdated.toLocaleTimeString()}
             </div>
           )}
         </div>
         <Button
           variant="outline"
           size="sm"
-          onClick={() => {
-            fetchChartData()
-            fetchSummaryStats()
-            fetchTodayStats()
-          }}
+          onClick={refreshAll}
           disabled={loading}
           className="flex items-center gap-2"
         >
-          <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} />
-          Refresh Now
+          <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} aria-hidden="true" />
+          Refresh
         </Button>
       </div>
 
-      {/* Summary Cards */}
+      {/* Summary Cards (respect the current filters) */}
       <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-4">
-        <Card>
-          <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
-            <CardTitle className="text-sm font-medium">Total Appointments</CardTitle>
-            <Calendar className="h-4 w-4 text-muted-foreground" />
-          </CardHeader>
-          <CardContent>
-            <div className="text-2xl font-bold">
-              {summaryStats?.total_appointments ?? '-'}
-            </div>
-            <p className="text-xs text-muted-foreground">
-              {summaryStats ? 'Appointments scheduled' : 'Loading...'}
-            </p>
-          </CardContent>
-        </Card>
-
-        <Card>
-          <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
-            <CardTitle className="text-sm font-medium">Total Hours</CardTitle>
-            <TrendingUp className="h-4 w-4 text-muted-foreground" />
-          </CardHeader>
-          <CardContent>
-            <div className="text-2xl font-bold">
-              {summaryStats?.total_hours ?? '-'}
-            </div>
-            <p className="text-xs text-muted-foreground">
-              {summaryStats ? 'Hours scheduled' : 'Loading...'}
-            </p>
-          </CardContent>
-        </Card>
-
-        <Card>
-          <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
-            <CardTitle className="text-sm font-medium">Active Tutors</CardTitle>
-            <Users className="h-4 w-4 text-muted-foreground" />
-          </CardHeader>
-          <CardContent>
-            <div className="text-2xl font-bold">
-              {summaryStats?.unique_tutors ?? '-'}
-            </div>
-            <p className="text-xs text-muted-foreground">
-              {summaryStats ? 'Tutors with appointments' : 'Loading...'}
-            </p>
-          </CardContent>
-        </Card>
-
-        <Card>
-          <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
-            <CardTitle className="text-sm font-medium">Avg. Duration</CardTitle>
-            <BarChart3 className="h-4 w-4 text-muted-foreground" />
-          </CardHeader>
-          <CardContent>
-            <div className="text-2xl font-bold">
-              {summaryStats?.average_duration ? `${summaryStats.average_duration.toFixed(1)}h` : '-'}
-            </div>
-            <p className="text-xs text-muted-foreground">
-              {summaryStats ? 'Average appointment' : 'Loading...'}
-            </p>
-          </CardContent>
-        </Card>
+        <StatsCard
+          title="Total Appointments"
+          icon={Calendar}
+          loading={!summaryStats}
+          value={summaryStats?.total_appointments}
+          description={summaryStats?.total_appointments === 0 ? 'No appointments match the filters' : 'Matching the current filters'}
+        />
+        <StatsCard
+          title="Total Hours"
+          icon={TrendingUp}
+          loading={!summaryStats}
+          value={summaryStats?.total_hours}
+          description="Scheduled tutoring hours"
+        />
+        <StatsCard
+          title="Active Tutors"
+          icon={Users}
+          loading={!summaryStats}
+          value={summaryStats?.unique_tutors}
+          description="Tutors with appointments"
+        />
+        <StatsCard
+          title="Avg. Duration"
+          icon={BarChart3}
+          loading={!summaryStats}
+          value={summaryStats ? `${Number(summaryStats.average_duration || 0).toFixed(1)}h` : null}
+          description="Per appointment"
+        />
       </div>
 
       {/* Today's Statistics */}
       {todayStats && (
-        <Card className="mt-4">
-          <CardHeader>
-            <div className="flex items-center justify-between">
-              <CardTitle>Today's Statistics</CardTitle>
-              <Calendar className="h-4 w-4 text-muted-foreground" />
-            </div>
+        <Card>
+          <CardHeader className="pb-3">
+            <CardTitle className="text-base">Today</CardTitle>
             <CardDescription>
-              Real-time statistics for {new Date().toLocaleDateString('en-US', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' })}
+              {new Date().toLocaleDateString('en-US', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' })}
             </CardDescription>
           </CardHeader>
           <CardContent>
-            <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-5">
-              <div>
-                <p className="text-sm text-muted-foreground">Appointments</p>
-                <p className="text-2xl font-bold">{todayStats.total_appointments}</p>
-              </div>
-              <div>
-                <p className="text-sm text-muted-foreground">Hours</p>
-                <p className="text-2xl font-bold">{todayStats.total_hours.toFixed(1)}</p>
-              </div>
-              <div>
-                <p className="text-sm text-muted-foreground">Active Tutors</p>
-                <p className="text-2xl font-bold">{todayStats.unique_tutors}</p>
-              </div>
-              <div>
-                <p className="text-sm text-muted-foreground">Courses</p>
-                <p className="text-2xl font-bold">{todayStats.unique_courses}</p>
-              </div>
-              <div>
-                <p className="text-sm text-muted-foreground">Avg. Duration</p>
-                <p className="text-2xl font-bold">{todayStats.average_duration.toFixed(1)}h</p>
-              </div>
-            </div>
+            {todayStats.total_appointments === 0 ? (
+              <p className="text-sm text-muted-foreground">No appointments scheduled today.</p>
+            ) : (
+              <dl className="grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
+                {([
+                  ['Appointments', todayStats.total_appointments],
+                  ['Hours', Number(todayStats.total_hours || 0).toFixed(1)],
+                  ['Active tutors', todayStats.unique_tutors],
+                  ['Courses', todayStats.unique_courses],
+                  ['Avg. duration', `${Number(todayStats.average_duration || 0).toFixed(1)}h`],
+                ] as [string, string | number][]).map(([label, value]) => (
+                  <div key={label}>
+                    <dt className="text-sm text-muted-foreground">{label}</dt>
+                    <dd className="text-2xl font-semibold tabular-nums">{value}</dd>
+                  </div>
+                ))}
+              </dl>
+            )}
           </CardContent>
         </Card>
       )}
 
       {/* Chart Selection and Visualization */}
-      <div className="grid gap-4 md:grid-cols-2">
-        <Card>
+      <div className="grid gap-4 lg:grid-cols-3">
+        <Card className="lg:col-span-1">
           <CardHeader>
-            <CardTitle>Chart Selection</CardTitle>
-            <CardDescription>Choose a chart to display</CardDescription>
+            <CardTitle>Chart</CardTitle>
+            <CardDescription>Choose what to display</CardDescription>
           </CardHeader>
           <CardContent className="space-y-4">
-            <select 
-              value={selectedChart} 
+            <select
+              value={selectedChart}
               onChange={(e) => setSelectedChart(e.target.value)}
-              className="h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm"
+              aria-label="Chart"
+              className="h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-ring"
             >
-              <optgroup label="Tutor Analytics">
+              <optgroup label="Tutors">
                 <option value="appointments_per_tutor">Appointments per Tutor</option>
                 <option value="hours_per_tutor">Hours per Tutor</option>
               </optgroup>
-              <optgroup label="Time Analytics">
+              <optgroup label="Time">
                 <option value="daily_appointments">Daily Appointments</option>
                 <option value="hourly_appointments_dist">Hourly Distribution</option>
                 <option value="day_of_week_analytics">Day of Week</option>
                 <option value="monthly_trends">Monthly Trends</option>
               </optgroup>
-              <optgroup label="Status & Type Analytics">
+              <optgroup label="Status and Type">
                 <option value="appointments_by_status">Appointments by Status</option>
                 <option value="online_vs_inperson">Online vs In-Person</option>
-                <option value="walk_in_analytics">Walk-In Analytics</option>
-                <option value="missed_noshow_analytics">Missed/No-Show Analytics</option>
+                <option value="walk_in_analytics">Walk-In vs Scheduled</option>
+                <option value="missed_noshow_analytics">Missed / No-Show</option>
               </optgroup>
-              <optgroup label="Course & Instructor Analytics">
+              <optgroup label="Courses and Instructors">
                 <option value="course_popularity">Course Popularity</option>
-                <option value="instructor_analytics">Instructor Analytics</option>
+                <option value="instructor_analytics">Appointments per Instructor</option>
               </optgroup>
-              <optgroup label="Phase 3: Enhanced ML & Analytics">
+              <optgroup label="Forecasts">
                 <option value="extended_forecast">30-Day Forecast</option>
                 <option value="course_demand">Course Demand Prediction</option>
                 <option value="capacity_planning">Capacity Planning</option>
                 <option value="tutor_workload">Tutor Workload Prediction</option>
-                <option value="peak_hours_enhanced">Enhanced Peak Hours</option>
+                <option value="peak_hours_enhanced">Peak Hours</option>
               </optgroup>
-              <optgroup label="Phase 3: Comparative Analytics">
-                <option value="time_period_comparison">Time Period Comparison</option>
+              <optgroup label="Comparisons">
+                <option value="time_period_comparison">Last 7 Days vs Previous 7 Days</option>
                 <option value="tutor_comparison">Tutor Comparison</option>
                 <option value="course_comparison">Course Comparison</option>
               </optgroup>
-              <optgroup label="Phase 3: Heatmaps">
-                <option value="day_hour_heatmap">Day × Hour Heatmap</option>
-                <option value="tutor_day_heatmap">Tutor × Day Heatmap</option>
-                <option value="course_timeslot_heatmap">Course × Time Slot Heatmap</option>
+              <optgroup label="Heatmaps">
+                <option value="day_hour_heatmap">Day x Hour</option>
+                <option value="tutor_day_heatmap">Tutor x Day</option>
+                <option value="course_timeslot_heatmap">Course x Time Slot</option>
               </optgroup>
             </select>
-            
-            {chartData?.summary && (
-              <div className="pt-4 border-t space-y-2">
-                <div className="flex justify-between text-sm">
-                  <span className="text-muted-foreground">Total:</span>
-                  <span className="font-medium">{chartData.summary.total ?? '—'}</span>
+
+            {(selectedChart === 'tutor_comparison' || selectedChart === 'course_comparison') && (
+              <p className="text-xs text-muted-foreground">
+                Pick 2 to 20 {selectedChart === 'tutor_comparison' ? 'tutors' : 'courses'} in Filters to compare.
+              </p>
+            )}
+            {PHASE3_ML_CHARTS.includes(selectedChart) && (
+              <p className="text-xs text-muted-foreground">
+                Forecasts use the selected date range as history (the last 30 days when no range is set). Other filters do not apply.
+              </p>
+            )}
+
+            {chartData?.summary && !loading && !error && (
+              <dl className="space-y-2 border-t pt-4 text-sm">
+                <div className="flex justify-between gap-4">
+                  <dt className="text-muted-foreground">Total</dt>
+                  <dd className="font-medium tabular-nums">{chartData.summary.total ?? '—'}</dd>
                 </div>
                 {selectedChart === 'course_popularity' && courseData.length > 0 && (
                   <>
-                    <div className="flex justify-between text-sm">
-                      <span className="text-muted-foreground">Top Course:</span>
-                      <span className="font-medium">{courseData[0].fullName}</span>
+                    <div className="flex justify-between gap-4">
+                      <dt className="text-muted-foreground">Top course</dt>
+                      <dd className="truncate text-right font-medium" title={courseData[0].fullName}>{courseData[0].fullName}</dd>
                     </div>
-                    <div className="flex justify-between text-sm">
-                      <span className="text-muted-foreground">Top Course Share:</span>
-                      <span className="font-medium">{courseData[0].percentage}%</span>
-                    </div>
-                  </>
-                )}
-                {(selectedChart === 'online_vs_inperson' && chartData.summary.onlinePercent) && (
-                  <>
-                    <div className="flex justify-between text-sm">
-                      <span className="text-muted-foreground">Online:</span>
-                      <span className="font-medium">{chartData.summary.online} ({chartData.summary.onlinePercent}%)</span>
-                    </div>
-                    <div className="flex justify-between text-sm">
-                      <span className="text-muted-foreground">In-Person:</span>
-                      <span className="font-medium">{chartData.summary.inPerson} ({chartData.summary.inPersonPercent}%)</span>
+                    <div className="flex justify-between gap-4">
+                      <dt className="text-muted-foreground">Top course share</dt>
+                      <dd className="font-medium tabular-nums">{courseData[0].percentage}%</dd>
                     </div>
                   </>
                 )}
-                {(selectedChart === 'walk_in_analytics' && chartData.summary.walkInPercent) && (
+                {selectedChart === 'online_vs_inperson' && (
                   <>
-                    <div className="flex justify-between text-sm">
-                      <span className="text-muted-foreground">Walk-In:</span>
-                      <span className="font-medium">{chartData.summary.walkIn} ({chartData.summary.walkInPercent}%)</span>
+                    <div className="flex justify-between gap-4">
+                      <dt className="text-muted-foreground">Online</dt>
+                      <dd className="font-medium tabular-nums">{chartData.summary.online ?? 0} ({chartData.summary.onlinePercent ?? '0.0'}%)</dd>
                     </div>
-                    <div className="flex justify-between text-sm">
-                      <span className="text-muted-foreground">Scheduled:</span>
-                      <span className="font-medium">{chartData.summary.scheduled} ({chartData.summary.scheduledPercent}%)</span>
+                    <div className="flex justify-between gap-4">
+                      <dt className="text-muted-foreground">In-person</dt>
+                      <dd className="font-medium tabular-nums">{chartData.summary.inPerson ?? 0} ({chartData.summary.inPersonPercent ?? '0.0'}%)</dd>
                     </div>
                   </>
                 )}
-                {(selectedChart === 'missed_noshow_analytics' && chartData.summary.missedPercent) && (
+                {selectedChart === 'walk_in_analytics' && (
                   <>
-                    <div className="flex justify-between text-sm">
-                      <span className="text-muted-foreground">Missed/No-Show:</span>
-                      <span className="font-medium">{chartData.summary.missed} ({chartData.summary.missedPercent}%)</span>
+                    <div className="flex justify-between gap-4">
+                      <dt className="text-muted-foreground">Walk-in</dt>
+                      <dd className="font-medium tabular-nums">{chartData.summary.walkIn ?? 0} ({chartData.summary.walkInPercent ?? '0.0'}%)</dd>
                     </div>
-                    <div className="flex justify-between text-sm">
-                      <span className="text-muted-foreground">Completed:</span>
-                      <span className="font-medium">{chartData.summary.completed} ({chartData.summary.completedPercent}%)</span>
+                    <div className="flex justify-between gap-4">
+                      <dt className="text-muted-foreground">Scheduled</dt>
+                      <dd className="font-medium tabular-nums">{chartData.summary.scheduled ?? 0} ({chartData.summary.scheduledPercent ?? '0.0'}%)</dd>
+                    </div>
+                  </>
+                )}
+                {selectedChart === 'missed_noshow_analytics' && (
+                  <>
+                    <div className="flex justify-between gap-4">
+                      <dt className="text-muted-foreground">Missed / no-show</dt>
+                      <dd className="font-medium tabular-nums text-destructive">{chartData.summary.missed ?? 0} ({chartData.summary.missedPercent ?? '0.0'}%)</dd>
+                    </div>
+                    <div className="flex justify-between gap-4">
+                      <dt className="text-muted-foreground">Not missed</dt>
+                      <dd className="font-medium tabular-nums">{chartData.summary.completed ?? 0} ({chartData.summary.completedPercent ?? '0.0'}%)</dd>
                     </div>
                   </>
                 )}
                 {!['course_popularity', 'online_vs_inperson', 'walk_in_analytics', 'missed_noshow_analytics'].includes(selectedChart) && (
                   <>
-                    <div className="flex justify-between text-sm">
-                      <span className="text-muted-foreground">Average:</span>
-                      <span className="font-medium">{chartData.summary.average != null ? chartData.summary.average.toFixed(1) : '—'}</span>
+                    <div className="flex justify-between gap-4">
+                      <dt className="text-muted-foreground">Average</dt>
+                      <dd className="font-medium tabular-nums">{Number.isFinite(chartData.summary.average) ? Number(chartData.summary.average).toFixed(1) : '—'}</dd>
                     </div>
-                    <div className="flex justify-between text-sm">
-                      <span className="text-muted-foreground">Min:</span>
-                      <span className="font-medium">{chartData.summary.min ?? '—'}</span>
+                    <div className="flex justify-between gap-4">
+                      <dt className="text-muted-foreground">Min</dt>
+                      <dd className="font-medium tabular-nums">{chartData.summary.min ?? '—'}</dd>
                     </div>
-                    <div className="flex justify-between text-sm">
-                      <span className="text-muted-foreground">Max:</span>
-                      <span className="font-medium">{chartData.summary.max ?? '—'}</span>
+                    <div className="flex justify-between gap-4">
+                      <dt className="text-muted-foreground">Max</dt>
+                      <dd className="font-medium tabular-nums">{chartData.summary.max ?? '—'}</dd>
                     </div>
                   </>
                 )}
-              </div>
+              </dl>
             )}
           </CardContent>
         </Card>
 
-        <Card>
+        <Card className="lg:col-span-2">
           <CardHeader>
-            <div className="flex items-center justify-between">
+            <div className="flex flex-wrap items-start justify-between gap-3">
               <div>
-                <CardTitle>Chart Visualization</CardTitle>
+                <CardTitle>{CHART_TITLES[selectedChart] || selectedChart}</CardTitle>
                 <CardDescription>
-                  {selectedChart.replace(/_/g, " ").replace(/\b\w/g, l => l.toUpperCase())}
+                  {activeFiltersCount() > 0 ? `${activeFiltersCount()} filter${activeFiltersCount() === 1 ? '' : 's'} applied` : 'All appointments'}
                 </CardDescription>
               </div>
               <div className="flex items-center gap-2">
+                {selectedChart === 'course_popularity' && (
+                  <div className="flex gap-1" role="group" aria-label="Course view">
+                    {(['bar', 'pie', 'table'] as const).map(view => (
+                      <Button
+                        key={view}
+                        variant={courseViewType === view ? 'default' : 'outline'}
+                        size="sm"
+                        onClick={() => setCourseViewType(view)}
+                        className="capitalize"
+                      >
+                        {view}
+                      </Button>
+                    ))}
+                  </div>
+                )}
                 <div className="flex gap-1">
                   <Button
                     variant="outline"
                     size="sm"
                     onClick={exportCSV}
                     disabled={exporting !== null || loading}
-                    title="Export data as CSV"
+                    title="Export the filtered appointments as CSV"
+                    aria-label="Export CSV"
                   >
-                    {exporting === 'csv' ? (
-                      <Loader2 className="h-4 w-4 animate-spin" />
-                    ) : (
-                      <FileSpreadsheet className="h-4 w-4" />
-                    )}
+                    {exporting === 'csv' ? <Loader2 className="h-4 w-4 animate-spin" /> : <FileSpreadsheet className="h-4 w-4" />}
                   </Button>
                   <Button
                     variant="outline"
@@ -1482,624 +1956,46 @@ export default function ChartsPage() {
                     onClick={exportPDF}
                     disabled={exporting !== null || loading}
                     title="Export report as PDF"
+                    aria-label="Export PDF"
                   >
-                    {exporting === 'pdf' ? (
-                      <Loader2 className="h-4 w-4 animate-spin" />
-                    ) : (
-                      <FileText className="h-4 w-4" />
-                    )}
+                    {exporting === 'pdf' ? <Loader2 className="h-4 w-4 animate-spin" /> : <FileText className="h-4 w-4" />}
                   </Button>
                   <Button
                     variant="outline"
                     size="sm"
                     onClick={exportChartImage}
-                    disabled={exporting !== null || loading || !chartData}
+                    disabled={exporting !== null || loading || !!error}
                     title="Export chart as image"
+                    aria-label="Export chart image"
                   >
-                    {exporting === 'image' ? (
-                      <Loader2 className="h-4 w-4 animate-spin" />
-                    ) : (
-                      <ImageIcon className="h-4 w-4" />
-                    )}
+                    {exporting === 'image' ? <Loader2 className="h-4 w-4 animate-spin" /> : <ImageIcon className="h-4 w-4" />}
                   </Button>
                 </div>
-                {selectedChart === 'course_popularity' && (
-                  <div className="flex gap-2">
-                    <Button
-                      variant={courseViewType === 'bar' ? 'default' : 'outline'}
-                      size="sm"
-                      onClick={() => setCourseViewType('bar')}
-                    >
-                      Bar
-                    </Button>
-                    <Button
-                      variant={courseViewType === 'pie' ? 'default' : 'outline'}
-                      size="sm"
-                      onClick={() => setCourseViewType('pie')}
-                    >
-                      Pie
-                    </Button>
-                    <Button
-                      variant={courseViewType === 'table' ? 'default' : 'outline'}
-                      size="sm"
-                      onClick={() => setCourseViewType('table')}
-                    >
-                      Table
-                    </Button>
-                  </div>
-                )}
               </div>
             </div>
           </CardHeader>
           <CardContent>
-              <div ref={chartContainerRef} className="w-full">
-                {loading ? (
-                  <div className="h-[300px] flex items-center justify-center">
-                    <Loader2 className="h-8 w-8 animate-spin text-muted-foreground" />
-                  </div>
-                ) : error ? (
-                  <div className="h-[300px] flex items-center justify-center">
-                    <div className="text-center space-y-2">
-                      <AlertCircle className="h-8 w-8 mx-auto text-destructive" />
-                      <p className="text-sm text-destructive font-medium">{error}</p>
-                      <Button onClick={fetchChartData} variant="outline" size="sm" className="mt-2">
-                        Retry
-                      </Button>
-                    </div>
-                  </div>
-                ) : rechartsData.length === 0 ? (
-                  <div className="h-[300px] flex items-center justify-center border-2 border-dashed rounded-lg">
-                    <div className="text-center space-y-2">
-                      <BarChart3 className="h-12 w-12 mx-auto text-muted-foreground" />
-                      <p className="text-sm text-muted-foreground">No data available</p>
-                    </div>
-                  </div>
-                ) : selectedChart === 'course_popularity' && courseViewType === 'table' ? (
-              <div className="space-y-4">
-                <div className="border rounded-lg overflow-hidden">
-                  <table className="w-full">
-                    <thead className="bg-muted">
-                      <tr>
-                        <th className="text-left p-3 font-semibold text-sm">Rank</th>
-                        <th className="text-left p-3 font-semibold text-sm">Course</th>
-                        <th className="text-right p-3 font-semibold text-sm">Appointments</th>
-                        <th className="text-right p-3 font-semibold text-sm">Percentage</th>
-                        <th className="text-right p-3 font-semibold text-sm w-32">Visual</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {courseData.map((course, index) => {
-                        const maxValue = courseData[0]?.value || 1
-                        const barWidth = (course.value / maxValue) * 100
-                        return (
-                          <tr key={index} className="border-t hover:bg-muted/50 transition-colors">
-                            <td className="p-3">
-                              <div className="flex items-center gap-2">
-                                {index < 3 && (
-                                  <span className={`text-lg ${
-                                    index === 0 ? 'text-yellow-500' :
-                                    index === 1 ? 'text-gray-400' :
-                                    'text-orange-600'
-                                  }`}>
-                                    {index === 0 ? '🥇' : index === 1 ? '🥈' : '🥉'}
-                                  </span>
-                                )}
-                                <span className="font-medium text-muted-foreground">#{index + 1}</span>
-                              </div>
-                            </td>
-                            <td className="p-3">
-                              <div className="font-medium">{course.fullName}</div>
-                            </td>
-                            <td className="p-3 text-right font-semibold">{course.value}</td>
-                            <td className="p-3 text-right text-muted-foreground">{course.percentage}%</td>
-                            <td className="p-3">
-                              <div className="flex items-center gap-2">
-                                <div className="flex-1 h-4 bg-muted rounded-full overflow-hidden">
-                                  <div
-                                    className="h-full bg-primary rounded-full transition-all"
-                                    style={{ width: `${barWidth}%` }}
-                                  />
-                                </div>
-                              </div>
-                            </td>
-                          </tr>
-                        )
-                      })}
-                    </tbody>
-                  </table>
-                </div>
-                {courseData.length > 0 && (
-                  <div className="text-sm text-muted-foreground text-center">
-                    Total: {chartData?.summary?.total || 0} appointments across {courseData.length} courses
-                  </div>
-                )}
-              </div>
-            ) : phase3Data && selectedChart === 'capacity_planning' ? (
-              phase3Data.recommendations ? (
-                <div className="space-y-4 p-4">
-                  {phase3Data.recommendations.length > 0 ? (
-                    phase3Data.recommendations.map((rec: any, idx: number) => (
-                      <div key={idx} className="p-4 border rounded-lg">
-                        <div className="flex justify-between items-start mb-2">
-                          <div>
-                            <p className="font-semibold">{rec.date}</p>
-                            <p className="text-sm text-muted-foreground">{rec.reason}</p>
-                          </div>
-                          <span className={`px-2 py-1 rounded text-xs ${
-                            rec.recommendation === 'increase' ? 'bg-red-100 text-red-800' :
-                            rec.recommendation === 'decrease' ? 'bg-green-100 text-green-800' :
-                            'bg-blue-100 text-blue-800'
-                          }`}>
-                            {rec.recommendation.toUpperCase()}
-                          </span>
-                        </div>
-                        <div className="grid grid-cols-3 gap-4 mt-2 text-sm">
-                          <div>
-                            <p className="text-muted-foreground">Predicted</p>
-                            <p className="font-semibold">{rec.predicted_appointments}</p>
-                          </div>
-                          <div>
-                            <p className="text-muted-foreground">Recommended Tutors</p>
-                            <p className="font-semibold">{rec.recommended_tutors}</p>
-                          </div>
-                          <div>
-                            <p className="text-muted-foreground">Utilization</p>
-                            <p className="font-semibold">{rec.utilization_rate}%</p>
-                          </div>
-                        </div>
-                      </div>
-                    ))
-                  ) : (
-                    <div className="text-center py-8 text-muted-foreground">
-                      <p>Need at least 2 days of historical data to generate capacity planning recommendations.</p>
-                    </div>
-                  )}
-                </div>
-              ) : (
-                <div className="flex flex-col items-center justify-center h-[400px] text-center p-8">
-                  <p className="text-lg font-semibold mb-2">Insufficient Data for Capacity Planning</p>
-                  <p className="text-muted-foreground mb-4">
-                    We need more historical appointment data to generate capacity planning recommendations.
-                  </p>
-                  <p className="text-sm text-muted-foreground">
-                    Try selecting a longer date range with appointment history or wait until more appointments are recorded.
-                  </p>
-                </div>
-              )
-            ) : comparisonData && selectedChart === 'time_period_comparison' ? (
-              <div className="space-y-4 p-4">
-                <div className="grid grid-cols-2 gap-4">
-                  <div className="p-4 border rounded-lg">
-                    <p className="font-semibold mb-2">Period 1</p>
-                    <p className="text-sm text-muted-foreground">{comparisonData.period1?.start} to {comparisonData.period1?.end}</p>
-                    <p className="text-2xl font-bold mt-2">{comparisonData.period1?.stats?.total_appointments || 0}</p>
-                    <p className="text-sm">Appointments</p>
-                  </div>
-                  <div className="p-4 border rounded-lg">
-                    <p className="font-semibold mb-2">Period 2</p>
-                    <p className="text-sm text-muted-foreground">{comparisonData.period2?.start} to {comparisonData.period2?.end}</p>
-                    <p className="text-2xl font-bold mt-2">{comparisonData.period2?.stats?.total_appointments || 0}</p>
-                    <p className="text-sm">Appointments</p>
-                  </div>
-                </div>
-                <div className="p-4 bg-muted rounded-lg">
-                  <p className="font-semibold mb-2">Change</p>
-                  <p className={`text-2xl font-bold ${
-                    comparisonData.comparison?.appointment_change_percentage > 0 ? 'text-green-600' : 
-                    comparisonData.comparison?.appointment_change_percentage < 0 ? 'text-red-600' : 'text-gray-600'
-                  }`}>
-                    {comparisonData.comparison?.appointment_change_percentage > 0 ? '+' : ''}
-                    {comparisonData.comparison?.appointment_change_percentage || 0}%
-                  </p>
-                  <p className="text-sm text-muted-foreground">
-                    {comparisonData.comparison?.appointment_difference > 0 ? '+' : ''}
-                    {comparisonData.comparison?.appointment_difference || 0} appointments
-                  </p>
-                </div>
-              </div>
-            ) : heatmapData ? (
-              heatmapData.data && heatmapData.data.length > 0 && heatmapData.max_value > 0 ? (
-                <div className="space-y-4 p-4">
-                  <div className="text-sm text-muted-foreground mb-4">
-                    Max value: {heatmapData.max_value || 0}
-                  </div>
-                  <div className="overflow-x-auto">
-                    <table className="w-full border-collapse">
-                      <thead>
-                        <tr>
-                          <th className="border p-2 text-left">{heatmapData.type === 'day_hour' ? 'Day' : heatmapData.type === 'tutor_day' ? 'Tutor' : 'Course'}</th>
-                          {heatmapData.type === 'day_hour' ? (
-                            Array.from({ length: 24 }, (_, i) => (
-                              <th key={i} className="border p-2 text-center text-xs">{i}:00</th>
-                            ))
-                          ) : heatmapData.type === 'tutor_day' ? (
-                            ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'].map(day => (
-                              <th key={day} className="border p-2 text-center text-xs">{day}</th>
-                            ))
-                          ) : (
-                            ['8:00-10:00', '10:00-12:00', '12:00-14:00', '14:00-16:00', '16:00-18:00', '18:00-20:00', '20:00-22:00'].map(slot => (
-                              <th key={slot} className="border p-2 text-center text-xs">{slot}</th>
-                            ))
-                          )}
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {heatmapData.data.map((row: any, idx: number) => {
-                        const rowKey = heatmapData.type === 'day_hour' ? 'day' : heatmapData.type === 'tutor_day' ? 'tutor' : 'course'
-                        return (
-                          <tr key={idx}>
-                            <td className="border p-2 font-medium">{row[rowKey]}</td>
-                            {heatmapData.type === 'day_hour' ? (
-                              Array.from({ length: 24 }, (_, hour) => {
-                                const value = row[hour] || 0
-                                const intensity = heatmapData.max_value > 0 ? (value / heatmapData.max_value) : 0
-                                return (
-                                  <td 
-                                    key={hour} 
-                                    className="border p-2 text-center text-xs"
-                                    style={{ backgroundColor: `rgba(136, 132, 216, ${intensity})` }}
-                                  >
-                                    {value}
-                                  </td>
-                                )
-                              })
-                            ) : heatmapData.type === 'tutor_day' ? (
-                              ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'].map(day => {
-                                const value = row[day] || 0
-                                const intensity = heatmapData.max_value > 0 ? (value / heatmapData.max_value) : 0
-                                return (
-                                  <td 
-                                    key={day} 
-                                    className="border p-2 text-center text-xs"
-                                    style={{ backgroundColor: `rgba(136, 132, 216, ${intensity})` }}
-                                  >
-                                    {value}
-                                  </td>
-                                )
-                              })
-                            ) : (
-                              ['8:00-10:00', '10:00-12:00', '12:00-14:00', '14:00-16:00', '16:00-18:00', '18:00-20:00', '20:00-22:00'].map(slot => {
-                                const value = row[slot] || 0
-                                const intensity = heatmapData.max_value > 0 ? (value / heatmapData.max_value) : 0
-                                return (
-                                  <td 
-                                    key={slot} 
-                                    className="border p-2 text-center text-xs"
-                                    style={{ backgroundColor: `rgba(136, 132, 216, ${intensity})` }}
-                                  >
-                                    {value}
-                                  </td>
-                                )
-                              })
-                            )}
-                          </tr>
-                        )
-                        })}
-                      </tbody>
-                    </table>
-                  </div>
-                </div>
-              ) : (
-                <div className="flex flex-col items-center justify-center h-[400px] text-center p-8">
-                  <p className="text-lg font-semibold mb-2">No Heatmap Data Available</p>
-                  <p className="text-muted-foreground mb-4">
-                    We need appointment data to generate heatmap visualizations.
-                  </p>
-                  <p className="text-sm text-muted-foreground">
-                    Try selecting a date range with appointments or adjust your filters to include more data.
-                  </p>
-                </div>
-              )
-            ) : (
-              <div className="h-[300px]">
-                <ResponsiveContainer width="100%" height="100%">
-                  {selectedChart === 'appointments_by_status' ? (
-                    <PieChart>
-                      <Pie
-                        data={rechartsData}
-                        cx="50%"
-                        cy="50%"
-                        labelLine={false}
-                        label={({ name, percent }) => `${name} ${(percent * 100).toFixed(0)}%`}
-                        outerRadius={80}
-                        fill="#8884d8"
-                        dataKey="value"
-                      >
-                        {rechartsData.map((entry, index) => (
-                          <Cell key={`cell-${index}`} fill={COLORS[index % COLORS.length]} />
-                        ))}
-                      </Pie>
-                      <Tooltip />
-                      <Legend />
-                    </PieChart>
-                  ) : selectedChart === 'course_popularity' && courseViewType === 'pie' ? (
-                    <PieChart>
-                      <Pie
-                        data={courseData}
-                        cx="50%"
-                        cy="50%"
-                        labelLine={false}
-                        label={({ name, percent, value }) => 
-                          `${name.length > 15 ? name.substring(0, 15) + '...' : name}\n${value} (${(percent * 100).toFixed(1)}%)`
-                        }
-                        outerRadius={100}
-                        fill="#8884d8"
-                        dataKey="value"
-                      >
-                        {courseData.map((entry, index) => (
-                          <Cell key={`cell-${index}`} fill={COLORS[index % COLORS.length]} />
-                        ))}
-                      </Pie>
-                      <Tooltip 
-                        formatter={(value: any, name: any, props: any) => [
-                          `${value} appointments (${props.payload.percentage}%)`,
-                          props.payload.fullName
-                        ]}
-                      />
-                      <Legend 
-                        formatter={(value, entry: any) => `${entry.payload.fullName} (${entry.payload.percentage}%)`}
-                      />
-                    </PieChart>
-                  ) : selectedChart === 'course_popularity' && courseViewType === 'bar' ? (
-                    <BarChart data={courseData} layout="vertical">
-                      <CartesianGrid strokeDasharray="3 3" />
-                      <XAxis type="number" />
-                      <YAxis 
-                        dataKey="fullName" 
-                        type="category"
-                        width={150}
-                        tick={{ fontSize: 12 }}
-                      />
-                      <Tooltip 
-                        formatter={(value: any, name: any, props: any) => [
-                          `${value} appointments (${props.payload.percentage}%)`,
-                          props.payload.fullName
-                        ]}
-                        contentStyle={{ backgroundColor: 'rgba(255, 255, 255, 0.95)', border: '1px solid #ccc' }}
-                      />
-                      <Legend />
-                      <Bar dataKey="value" fill="#8884d8" radius={[0, 4, 4, 0]}>
-                        {courseData.map((entry, index) => (
-                          <Cell key={`cell-${index}`} fill={COLORS[index % COLORS.length]} />
-                        ))}
-                      </Bar>
-                    </BarChart>
-                  ) : selectedChart === 'daily_appointments' ? (
-                    <LineChart data={rechartsData}>
-                      <CartesianGrid strokeDasharray="3 3" />
-                      <XAxis 
-                        dataKey="name" 
-                        angle={-45}
-                        textAnchor="end"
-                        height={80}
-                      />
-                      <YAxis />
-                      <Tooltip />
-                      <Legend />
-                      <Line type="monotone" dataKey="value" stroke="#8884d8" strokeWidth={2} />
-                    </LineChart>
-                  ) : selectedChart === 'online_vs_inperson' || 
-                       selectedChart === 'walk_in_analytics' || 
-                       selectedChart === 'missed_noshow_analytics' ? (
-                    <PieChart>
-                      <Pie
-                        data={rechartsData}
-                        cx="50%"
-                        cy="50%"
-                        labelLine={false}
-                        label={({ name, percent, value }) => `${name}\n${value} (${(percent * 100).toFixed(1)}%)`}
-                        outerRadius={100}
-                        fill="#8884d8"
-                        dataKey="value"
-                      >
-                        {rechartsData.map((entry, index) => (
-                          <Cell key={`cell-${index}`} fill={COLORS[index % COLORS.length]} />
-                        ))}
-                      </Pie>
-                      <Tooltip />
-                      <Legend />
-                    </PieChart>
-                  ) : selectedChart === 'day_of_week_analytics' ? (
-                    <BarChart data={rechartsData}>
-                      <CartesianGrid strokeDasharray="3 3" />
-                      <XAxis dataKey="name" />
-                      <YAxis />
-                      <Tooltip />
-                      <Legend />
-                      <Bar dataKey="value" fill="#8884d8" radius={[4, 4, 0, 0]}>
-                        {rechartsData.map((entry, index) => (
-                          <Cell key={`cell-${index}`} fill={COLORS[index % COLORS.length]} />
-                        ))}
-                      </Bar>
-                    </BarChart>
-                  ) : selectedChart === 'monthly_trends' ? (
-                    <LineChart data={rechartsData}>
-                      <CartesianGrid strokeDasharray="3 3" />
-                      <XAxis dataKey="name" angle={-45} textAnchor="end" height={80} />
-                      <YAxis />
-                      <Tooltip />
-                      <Legend />
-                      <Line type="monotone" dataKey="value" stroke="#8884d8" strokeWidth={2} dot={{ fill: '#8884d8' }} />
-                    </LineChart>
-                  ) : selectedChart === 'instructor_analytics' ? (
-                    <BarChart data={rechartsData} layout="vertical">
-                      <CartesianGrid strokeDasharray="3 3" />
-                      <XAxis type="number" />
-                      <YAxis 
-                        dataKey="name" 
-                        type="category"
-                        width={150}
-                        tick={{ fontSize: 12 }}
-                      />
-                      <Tooltip />
-                      <Legend />
-                      <Bar dataKey="value" fill="#8884d8" radius={[0, 4, 4, 0]}>
-                        {rechartsData.map((entry, index) => (
-                          <Cell key={`cell-${index}`} fill={COLORS[index % COLORS.length]} />
-                        ))}
-                      </Bar>
-                    </BarChart>
-                  ) : phase3Data && selectedChart === 'extended_forecast' ? (
-                    phase3Data.forecast ? (
-                      <div className="space-y-4">
-                        <div className="grid grid-cols-2 gap-4 mb-4">
-                          <div className="p-4 bg-muted rounded-lg">
-                            <p className="text-sm text-muted-foreground">Total Predicted</p>
-                            <p className="text-2xl font-bold">{phase3Data.forecast?.total_predicted || 0}</p>
-                          </div>
-                          <div className="p-4 bg-muted rounded-lg">
-                            <p className="text-sm text-muted-foreground">Average Daily</p>
-                            <p className="text-2xl font-bold">{phase3Data.forecast?.average_daily || 0}</p>
-                          </div>
-                        </div>
-                        {phase3Data.forecast.daily_predictions && phase3Data.forecast.daily_predictions.length > 0 ? (
-                          <LineChart data={phase3Data.forecast.daily_predictions} height={300}>
-                            <CartesianGrid strokeDasharray="3 3" />
-                            <XAxis dataKey="date" angle={-45} textAnchor="end" height={80} />
-                            <YAxis />
-                            <Tooltip />
-                            <Legend />
-                            <Line type="monotone" dataKey="predicted" stroke="#8884d8" strokeWidth={2} />
-                          </LineChart>
-                        ) : (
-                          <div className="flex flex-col items-center justify-center h-[300px] text-center p-8">
-                            <p className="text-muted-foreground">
-                              Need at least 2 days of historical data to generate predictions.
-                            </p>
-                          </div>
-                        )}
-                      </div>
-                    ) : (
-                      <div className="flex flex-col items-center justify-center h-[400px] text-center p-8">
-                        <p className="text-lg font-semibold mb-2">Insufficient Data for Predictions</p>
-                        <p className="text-muted-foreground mb-4">
-                          We need more historical appointment data to generate accurate 30-day forecasts.
-                        </p>
-                        <p className="text-sm text-muted-foreground">
-                          Try selecting a longer date range or wait until more appointments are recorded.
-                        </p>
-                      </div>
-                    )
-                  ) : phase3Data && selectedChart === 'course_demand' ? (
-                    phase3Data.predictions && phase3Data.predictions.length > 0 ? (
-                      <BarChart data={phase3Data.predictions} layout="vertical" height={400}>
-                        <CartesianGrid strokeDasharray="3 3" />
-                        <XAxis type="number" />
-                        <YAxis dataKey="course_name" type="category" width={200} tick={{ fontSize: 12 }} />
-                        <Tooltip />
-                        <Legend />
-                        <Bar dataKey="predicted_appointments" fill="#8884d8" />
-                      </BarChart>
-                    ) : (
-                      <div className="flex flex-col items-center justify-center h-[400px] text-center p-8">
-                        <p className="text-lg font-semibold mb-2">No Course Demand Data Available</p>
-                        <p className="text-muted-foreground mb-4">
-                          We need historical course appointment data to predict future demand.
-                        </p>
-                        <p className="text-sm text-muted-foreground">
-                          Try selecting a date range with course appointments or wait until more data is available.
-                        </p>
-                      </div>
-                    )
-                  ) : phase3Data && selectedChart === 'tutor_workload' ? (
-                    phase3Data.predictions && phase3Data.predictions.length > 0 ? (
-                      <BarChart data={phase3Data.predictions} layout="vertical" height={400}>
-                        <CartesianGrid strokeDasharray="3 3" />
-                        <XAxis type="number" />
-                        <YAxis dataKey="tutor_name" type="category" width={150} tick={{ fontSize: 12 }} />
-                        <Tooltip />
-                        <Legend />
-                        <Bar dataKey="predicted_appointments" fill="#8884d8" />
-                      </BarChart>
-                    ) : (
-                      <div className="flex flex-col items-center justify-center h-[400px] text-center p-8">
-                        <p className="text-lg font-semibold mb-2">No Tutor Workload Data Available</p>
-                        <p className="text-muted-foreground mb-4">
-                          We need historical tutor appointment data to predict future workload.
-                        </p>
-                        <p className="text-sm text-muted-foreground">
-                          Try selecting tutors with appointment history or wait until more appointments are recorded.
-                        </p>
-                      </div>
-                    )
-                  ) : phase3Data && selectedChart === 'peak_hours_enhanced' ? (
-                    phase3Data.peak_hours && phase3Data.peak_hours.length > 0 ? (
-                      <BarChart data={phase3Data.peak_hours} height={300}>
-                        <CartesianGrid strokeDasharray="3 3" />
-                        <XAxis dataKey="hour" />
-                        <YAxis />
-                        <Tooltip />
-                        <Legend />
-                        <Bar dataKey="predicted_count" fill="#8884d8">
-                          {phase3Data.peak_hours.map((entry: any, index: number) => (
-                            <Cell key={`cell-${index}`} fill={entry.is_peak ? '#ff7300' : '#8884d8'} />
-                          ))}
-                        </Bar>
-                      </BarChart>
-                    ) : (
-                      <div className="flex flex-col items-center justify-center h-[400px] text-center p-8">
-                        <p className="text-lg font-semibold mb-2">No Peak Hours Data Available</p>
-                        <p className="text-muted-foreground mb-4">
-                          We need historical appointment time data to identify peak hours.
-                        </p>
-                        <p className="text-sm text-muted-foreground">
-                          Try selecting a date range with appointments that have time information.
-                        </p>
-                      </div>
-                    )
-                  ) : comparisonData && (selectedChart === 'tutor_comparison' || selectedChart === 'course_comparison') ? (
-                    comparisonData.comparisons && comparisonData.comparisons.length > 0 ? (
-                      <BarChart data={comparisonData.comparisons.map((comp: any) => ({
-                        name: comp.tutor_name || comp.course_name,
-                        appointments: comp.stats?.total_appointments || 0,
-                        hours: comp.stats?.total_hours || 0
-                      }))} height={300}>
-                        <CartesianGrid strokeDasharray="3 3" />
-                        <XAxis dataKey="name" angle={-45} textAnchor="end" height={80} />
-                        <YAxis />
-                        <Tooltip />
-                        <Legend />
-                        <Bar dataKey="appointments" fill="#8884d8" />
-                        <Bar dataKey="hours" fill="#82ca9d" />
-                      </BarChart>
-                    ) : (
-                      <div className="flex flex-col items-center justify-center h-[400px] text-center p-8">
-                        <p className="text-lg font-semibold mb-2">No Comparison Data Available</p>
-                        <p className="text-muted-foreground mb-4">
-                          We need appointment data for the selected {selectedChart === 'tutor_comparison' ? 'tutors' : 'courses'} to generate comparisons.
-                        </p>
-                        <p className="text-sm text-muted-foreground">
-                          {selectedChart === 'tutor_comparison' 
-                            ? 'Make sure you have selected at least 2 tutors with appointment history.'
-                            : 'Make sure you have selected at least 2 courses with appointment history.'}
-                        </p>
-                      </div>
-                    )
-                  ) : (
-                    <BarChart data={rechartsData}>
-                      <CartesianGrid strokeDasharray="3 3" />
-                      <XAxis 
-                        dataKey="name" 
-                        angle={-45}
-                        textAnchor="end"
-                        height={80}
-                      />
-                      <YAxis />
-                      <Tooltip />
-                      <Legend />
-                      <Bar dataKey="value" fill="#8884d8" />
-                    </BarChart>
-                  )}
-                </ResponsiveContainer>
-              </div>
-                )}
-              </div>
+            <div ref={chartContainerRef} className="w-full bg-card">
+              {renderVisualization()}
+            </div>
           </CardContent>
         </Card>
       </div>
 
-      {/* ML Predictive Analytics */}
+      {/* Forecast */}
       <PredictiveAnalytics />
+    </div>
+  )
+}
+
+function EmptyState({ title, message }: { title: string; message: string }) {
+  return (
+    <div className="flex h-[300px] items-center justify-center rounded-md border border-dashed">
+      <div className="max-w-sm space-y-2 px-6 text-center">
+        <BarChart3 className="mx-auto h-10 w-10 text-muted-foreground" aria-hidden="true" />
+        <p className="text-sm font-medium">{title}</p>
+        <p className="text-sm text-muted-foreground">{message}</p>
+      </div>
     </div>
   )
 }

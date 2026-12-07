@@ -1,7 +1,48 @@
 /**
- * ML Prediction Module
- * Uses TensorFlow.js for predictive analytics
+ * Prediction Module
+ * Lightweight statistical forecasts (linear regression, moving averages).
+ * Pure functions with no heavy ML dependencies so they are cheap to run per request.
  */
+
+/** Finite number or the fallback (guards against NaN/Infinity leaking into JSON). */
+function finite(n: number, fallback = 0): number {
+  return Number.isFinite(n) ? n : fallback
+}
+
+/**
+ * Compare the recent part of a series with the earlier part.
+ * Uses the last 7 points vs the rest when there is enough history,
+ * otherwise splits the series in half (with fewer than 8 points the old code
+ * compared against an empty "earlier" window and always reported "increasing").
+ */
+function detectTrend(data: number[]): 'increasing' | 'decreasing' | 'stable' {
+  if (data.length < 2) return 'stable'
+  const split = data.length >= 14 ? data.length - 7 : Math.floor(data.length / 2)
+  const earlier = data.slice(0, split)
+  const recent = data.slice(split)
+  const avg = (arr: number[]) => arr.reduce((a, b) => a + b, 0) / arr.length
+  const recentAvg = avg(recent)
+  const earlierAvg = avg(earlier)
+  if (earlierAvg === 0) return recentAvg > 0 ? 'increasing' : 'stable'
+  if (recentAvg > earlierAvg * 1.1) return 'increasing'
+  if (recentAvg < earlierAvg * 0.9) return 'decreasing'
+  return 'stable'
+}
+
+/** Recent vs earlier growth in percent (0 when there is no earlier baseline). */
+function growthPercent(data: number[]): number {
+  if (data.length < 2) return 0
+  const split = data.length >= 14 ? data.length - 7 : Math.floor(data.length / 2)
+  const avg = (arr: number[]) => arr.reduce((a, b) => a + b, 0) / arr.length
+  const earlierAvg = avg(data.slice(0, split))
+  const recentAvg = avg(data.slice(split))
+  return earlierAvg > 0 ? ((recentAvg - earlierAvg) / earlierAvg) * 100 : 0
+}
+
+/** YYYY-MM-DD in local time */
+function localDate(d: Date): string {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+}
 
 export interface PredictionResult {
   predicted: number
@@ -16,9 +57,10 @@ export function predictAppointments(
   historicalData: number[],
   daysAhead: number = 7
 ): PredictionResult {
+  historicalData = historicalData.map(v => finite(v))
   if (historicalData.length < 2) {
     return {
-      predicted: historicalData[0] || 0,
+      predicted: Math.max(0, Math.round(historicalData[0] || 0)),
       confidence: 0.5,
       trend: 'stable'
     }
@@ -31,24 +73,24 @@ export function predictAppointments(
   const sumXY = historicalData.reduce((sum, y, x) => sum + x * y, 0)
   const sumX2 = (n * (n - 1) * (2 * n - 1)) / 6
 
-  const slope = (n * sumXY - sumX * sumY) / (n * sumX2 - sumX * sumX)
+  const denominator = n * sumX2 - sumX * sumX
+  const slope = denominator !== 0 ? (n * sumXY - sumX * sumY) / denominator : 0
   const intercept = (sumY - slope * sumX) / n
 
   // Predict future value
   const futureX = n + daysAhead - 1
-  const predicted = Math.max(0, Math.round(slope * futureX + intercept))
+  const predicted = Math.max(0, Math.round(finite(slope * futureX + intercept)))
 
   // Calculate confidence based on data variance
   const mean = sumY / n
   const variance = historicalData.reduce((sum, val) => sum + Math.pow(val - mean, 2), 0) / n
   const stdDev = Math.sqrt(variance)
-  const confidence = Math.max(0.3, Math.min(0.95, 1 - (stdDev / (mean || 1))))
+  // No activity at all -> nothing to be confident about
+  const confidence = mean === 0
+    ? 0.3
+    : Math.max(0.3, Math.min(0.95, 1 - (stdDev / mean)))
 
-  // Determine trend
-  const recentAvg = historicalData.slice(-7).reduce((a, b) => a + b, 0) / Math.min(7, historicalData.length)
-  const earlierAvg = historicalData.slice(0, -7).reduce((a, b) => a + b, 0) / Math.max(1, historicalData.length - 7)
-  const trend = recentAvg > earlierAvg * 1.1 ? 'increasing' : 
-                recentAvg < earlierAvg * 0.9 ? 'decreasing' : 'stable'
+  const trend = detectTrend(historicalData)
 
   return {
     predicted,
@@ -66,6 +108,7 @@ export function predictPeakHours(hourlyData: number[]): number[] {
   }
 
   const avg = hourlyData.reduce((a, b) => a + b, 0) / 24
+  if (avg === 0) return []
   const threshold = avg * 1.2 // 20% above average
 
   return hourlyData
@@ -141,10 +184,9 @@ export function predictCourseDemand(
       }
     }
 
-    const prediction = predictAppointments(course.historical_counts, 7)
-    const recentAvg = course.historical_counts.slice(-7).reduce((a, b) => a + b, 0) / Math.min(7, course.historical_counts.length)
-    const earlierAvg = course.historical_counts.slice(0, -7).reduce((a, b) => a + b, 0) / Math.max(1, course.historical_counts.length - 7)
-    const growth = earlierAvg > 0 ? ((recentAvg - earlierAvg) / earlierAvg) * 100 : 0
+    // One step ahead: the series is already bucketed into periods
+    const prediction = predictAppointments(course.historical_counts, 1)
+    const growth = growthPercent(course.historical_counts)
 
     return {
       course_id: course.course_id,
@@ -176,6 +218,10 @@ export function predictPeakHoursEnhanced(hourlyData: number[]): PeakHourPredicti
   const variance = hourlyData.reduce((sum, val) => sum + Math.pow(val - avg, 2), 0) / 24
   const stdDev = Math.sqrt(variance)
   const threshold = avg * 1.2
+  // With no appointments nothing is a peak
+  if (avg === 0) {
+    return hourlyData.map((count, hour) => ({ hour, predicted_count: count, confidence: 0.3, is_peak: false }))
+  }
 
   return hourlyData.map((count, hour) => {
     const confidence = stdDev > 0 ? Math.max(0.3, Math.min(0.95, 1 - (Math.abs(count - avg) / (stdDev * 2)))) : 0.5
@@ -211,7 +257,7 @@ export function generateCapacityRecommendations(
     const predicted = predictedAppointments[index] || 0
     const currentCapacity = currentTutorCount * avgAppointmentsPerTutor
     const utilizationRate = currentCapacity > 0 ? (predicted / currentCapacity) * 100 : 0
-    const recommendedTutors = Math.ceil(predicted / avgAppointmentsPerTutor)
+    const recommendedTutors = avgAppointmentsPerTutor > 0 ? Math.ceil(predicted / avgAppointmentsPerTutor) : 0
     
     let recommendation: 'increase' | 'decrease' | 'maintain' = 'maintain'
     let reason = 'Capacity is optimal'
@@ -254,8 +300,9 @@ export function predictTutorWorkload(
   daysAhead: number = 7
 ): TutorWorkloadPrediction[] {
   return tutorData.map(tutor => {
-    const appointmentPrediction = predictAppointments(tutor.historical_appointments, daysAhead)
-    const hoursPrediction = predictAppointments(tutor.historical_hours, daysAhead)
+    // Series are weekly buckets; predict the next bucket
+    const appointmentPrediction = predictAppointments(tutor.historical_appointments, Math.max(1, Math.round(daysAhead / 7)))
+    const hoursPrediction = predictAppointments(tutor.historical_hours, Math.max(1, Math.round(daysAhead / 7)))
     
     const currentAppointments = tutor.historical_appointments[tutor.historical_appointments.length - 1] || 0
     const currentHours = tutor.historical_hours[tutor.historical_hours.length - 1] || 0
@@ -296,7 +343,8 @@ export function predictExtendedForecast(
   historicalData: number[],
   daysAhead: number = 30
 ): ExtendedForecast {
-  if (historicalData.length < 2) {
+  historicalData = historicalData.map(v => finite(v))
+  if (historicalData.length < 2 || daysAhead < 1) {
     return {
       daily_predictions: [],
       total_predicted: 0,
@@ -312,10 +360,8 @@ export function predictExtendedForecast(
 
   // Use moving average with trend for extended forecast
   const recentAvg = historicalData.slice(-7).reduce((a, b) => a + b, 0) / Math.min(7, historicalData.length)
-  const earlierAvg = historicalData.slice(0, -7).reduce((a, b) => a + b, 0) / Math.max(1, historicalData.length - 7)
-  const trend = recentAvg > earlierAvg * 1.1 ? 'increasing' : 
-                recentAvg < earlierAvg * 0.9 ? 'decreasing' : 'stable'
-  
+  const trend = detectTrend(historicalData)
+
   const trendFactor = trend === 'increasing' ? 1.02 : trend === 'decreasing' ? 0.98 : 1.0
   const basePrediction = recentAvg
 
@@ -334,7 +380,7 @@ export function predictExtendedForecast(
     const confidence = Math.max(0.3, 0.95 - (i * 0.02))
     
     dailyPredictions.push({
-      date: date.toISOString().split('T')[0],
+      date: localDate(date),
       predicted,
       confidence: Math.round(confidence * 100) / 100
     })

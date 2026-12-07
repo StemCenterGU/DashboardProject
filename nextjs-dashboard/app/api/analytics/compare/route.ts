@@ -1,7 +1,25 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { requirePermission, authErrorStatus } from '@/lib/auth'
 import { createServerClient } from '@/lib/supabase-server'
-import { SchedulingAnalytics } from '@/lib/analytics'
+import {
+  SchedulingAnalytics,
+  FilterValidationError,
+  parseAnalyticsFilters,
+  parseDate,
+  analyticsErrorResponse,
+} from '@/lib/analytics'
+
+const MAX_COMPARE_ITEMS = 20
+
+function round1(n: number) {
+  return Math.round(n * 10) / 10
+}
+
+/** Percentage change; null when the base is zero (change is undefined, not 0%). */
+function percentChange(from: number, to: number): number | null {
+  if (from === 0) return to === 0 ? 0 : null
+  return round1(((to - from) / from) * 100)
+}
 
 export async function GET(request: NextRequest) {
   try {
@@ -13,10 +31,7 @@ export async function GET(request: NextRequest) {
   try {
     const supabase = await createServerClient()
     if (!supabase) {
-      return NextResponse.json(
-        { error: 'Database not configured' },
-        { status: 503 }
-      )
+      return NextResponse.json({ error: 'Database not configured' }, { status: 503 })
     }
     const analytics = new SchedulingAnalytics(supabase)
 
@@ -24,167 +39,105 @@ export async function GET(request: NextRequest) {
     const compareType = searchParams.get('type') || 'time_period'
 
     if (compareType === 'time_period') {
-      // Compare two time periods
-      const period1Start = searchParams.get('period1_start')
-      const period1End = searchParams.get('period1_end')
-      const period2Start = searchParams.get('period2_start')
-      const period2End = searchParams.get('period2_end')
+      const p1Start = parseDate(searchParams.get('period1_start'), 'period1_start')
+      const p1End = parseDate(searchParams.get('period1_end'), 'period1_end')
+      const p2Start = parseDate(searchParams.get('period2_start'), 'period2_start')
+      const p2End = parseDate(searchParams.get('period2_end'), 'period2_end')
 
-      if (!period1Start || !period1End || !period2Start || !period2End) {
-        return NextResponse.json(
-          { error: 'Missing date parameters for comparison' },
-          { status: 400 }
-        )
+      if (!p1Start || !p1End || !p2Start || !p2End) {
+        throw new FilterValidationError('Missing date parameters for comparison')
+      }
+      if (p1Start > p1End || p2Start > p2End) {
+        throw new FilterValidationError('Each period must start on or before its end date')
       }
 
-      // Get data for period 1
-      const period1Filters: any = {
-        start_date: period1Start,
-        end_date: period1End
-      }
-      const period1Stats = await analytics.getSummaryStats(period1Filters)
-      const period1Daily = await analytics.getDailyAppointments(period1Filters)
-
-      // Get data for period 2
-      const period2Filters: any = {
-        start_date: period2Start,
-        end_date: period2End
-      }
-      const period2Stats = await analytics.getSummaryStats(period2Filters)
-      const period2Daily = await analytics.getDailyAppointments(period2Filters)
-
-      // Calculate differences
-      const appointmentDiff = period2Stats.total_appointments - period1Stats.total_appointments
-      const hoursDiff = period2Stats.total_hours - period1Stats.total_hours
-      const appointmentChange = period1Stats.total_appointments > 0 
-        ? ((appointmentDiff / period1Stats.total_appointments) * 100) 
-        : 0
-      const hoursChange = period1Stats.total_hours > 0 
-        ? ((hoursDiff / period1Stats.total_hours) * 100) 
-        : 0
+      const period1Filters = { start_date: p1Start, end_date: p1End }
+      const period2Filters = { start_date: p2Start, end_date: p2End }
+      const [period1Stats, period1Daily, period2Stats, period2Daily] = await Promise.all([
+        analytics.getSummaryStats(period1Filters),
+        analytics.getDailyAppointments(period1Filters),
+        analytics.getSummaryStats(period2Filters),
+        analytics.getDailyAppointments(period2Filters),
+      ])
 
       return NextResponse.json({
         type: 'time_period',
-        period1: {
-          start: period1Start,
-          end: period1End,
-          stats: period1Stats,
-          daily_data: period1Daily
-        },
-        period2: {
-          start: period2Start,
-          end: period2End,
-          stats: period2Stats,
-          daily_data: period2Daily
-        },
+        period1: { start: p1Start, end: p1End, stats: period1Stats, daily_data: period1Daily },
+        period2: { start: p2Start, end: p2End, stats: period2Stats, daily_data: period2Daily },
         comparison: {
-          appointment_difference: appointmentDiff,
-          appointment_change_percentage: Math.round(appointmentChange * 10) / 10,
-          hours_difference: Math.round(hoursDiff * 10) / 10,
-          hours_change_percentage: Math.round(hoursChange * 10) / 10,
+          appointment_difference: period2Stats.total_appointments - period1Stats.total_appointments,
+          appointment_change_percentage: percentChange(period1Stats.total_appointments, period2Stats.total_appointments),
+          hours_difference: round1(period2Stats.total_hours - period1Stats.total_hours),
+          hours_change_percentage: percentChange(period1Stats.total_hours, period2Stats.total_hours),
           tutors_difference: period2Stats.unique_tutors - period1Stats.unique_tutors,
-          avg_duration_difference: Math.round((period2Stats.average_duration - period1Stats.average_duration) * 10) / 10
-        }
+          avg_duration_difference: round1(period2Stats.average_duration - period1Stats.average_duration),
+        },
       })
     }
 
-    if (compareType === 'tutors') {
-      const tutorIds = searchParams.get('tutor_ids')?.split(',') || []
-      
-      if (tutorIds.length < 2) {
-        return NextResponse.json(
-          { error: 'At least 2 tutors required for comparison' },
-          { status: 400 }
-        )
+    if (compareType === 'tutors' || compareType === 'courses') {
+      // Validates ids (UUIDs) and the optional date range
+      const parsed = parseAnalyticsFilters(searchParams)
+      const ids = compareType === 'tutors' ? parsed.tutor_ids ?? [] : parsed.course_ids ?? []
+      const uniqueIds = Array.from(new Set(ids))
+      const noun = compareType === 'tutors' ? 'tutors' : 'courses'
+
+      if (uniqueIds.length < 2) {
+        throw new FilterValidationError(`At least 2 ${noun} required for comparison`)
+      }
+      if (uniqueIds.length > MAX_COMPARE_ITEMS) {
+        throw new FilterValidationError(`At most ${MAX_COMPARE_ITEMS} ${noun} can be compared`)
       }
 
-      const filters: any = {}
-      const startDate = searchParams.get('start_date')
-      const endDate = searchParams.get('end_date')
-      if (startDate) filters.start_date = startDate
-      if (endDate) filters.end_date = endDate
+      const dateFilters = { start_date: parsed.start_date, end_date: parsed.end_date }
 
-      const tutorComparisons = await Promise.all(
-        tutorIds.map(async (tutorId) => {
-          const tutorFilters = { ...filters, tutor_ids: [tutorId] }
-          const stats = await analytics.getSummaryStats(tutorFilters)
-          const appointments = await analytics.getAppointments(tutorFilters)
-          
-          const { data: tutor } = await supabase
-            .from('tutors')
-            .select('tutor_id, tutor_name')
-            .eq('tutor_id', tutorId)
-            .single()
+      if (compareType === 'tutors') {
+        const { data: tutors } = await supabase
+          .from('tutors')
+          .select('tutor_id, tutor_name')
+          .in('tutor_id', uniqueIds)
+        const names = new Map((tutors || []).map((t: any) => [t.tutor_id, t.tutor_name]))
 
-          return {
-            tutor_id: tutorId,
-            tutor_name: tutor?.tutor_name || `Tutor ${tutorId}`,
-            stats,
-            appointment_count: appointments.length
-          }
-        })
-      )
-
-      return NextResponse.json({
-        type: 'tutors',
-        comparisons: tutorComparisons
-      })
-    }
-
-    if (compareType === 'courses') {
-      const courseIds = searchParams.get('course_ids')?.split(',') || []
-      
-      if (courseIds.length < 2) {
-        return NextResponse.json(
-          { error: 'At least 2 courses required for comparison' },
-          { status: 400 }
+        const comparisons = await Promise.all(
+          uniqueIds.map(async tutorId => {
+            const stats = await analytics.getSummaryStats({ ...dateFilters, tutor_ids: [tutorId] })
+            return {
+              tutor_id: tutorId,
+              tutor_name: names.get(tutorId) || 'Unknown tutor',
+              found: names.has(tutorId),
+              stats,
+              appointment_count: stats.total_appointments,
+            }
+          })
         )
+        return NextResponse.json({ type: 'tutors', comparisons })
       }
 
-      const filters: any = {}
-      const startDate = searchParams.get('start_date')
-      const endDate = searchParams.get('end_date')
-      if (startDate) filters.start_date = startDate
-      if (endDate) filters.end_date = endDate
+      const { data: courses } = await supabase
+        .from('courses')
+        .select('course_id, course_name, course_code')
+        .in('course_id', uniqueIds)
+      const courseMap = new Map((courses || []).map((c: any) => [c.course_id, c]))
 
-      const courseComparisons = await Promise.all(
-        courseIds.map(async (courseId) => {
-          const courseFilters = { ...filters, course_ids: [courseId] }
-          const stats = await analytics.getSummaryStats(courseFilters)
-          const appointments = await analytics.getAppointments(courseFilters)
-          
-          const { data: course } = await supabase
-            .from('courses')
-            .select('course_id, course_name, course_code')
-            .eq('course_id', courseId)
-            .single()
-
+      const comparisons = await Promise.all(
+        uniqueIds.map(async courseId => {
+          const stats = await analytics.getSummaryStats({ ...dateFilters, course_ids: [courseId] })
+          const course: any = courseMap.get(courseId)
           return {
             course_id: courseId,
-            course_name: course?.course_name || `Course ${courseId}`,
+            course_name: course?.course_name || 'Unknown course',
             course_code: course?.course_code || '',
+            found: Boolean(course),
             stats,
-            appointment_count: appointments.length
+            appointment_count: stats.total_appointments,
           }
         })
       )
-
-      return NextResponse.json({
-        type: 'courses',
-        comparisons: courseComparisons
-      })
+      return NextResponse.json({ type: 'courses', comparisons })
     }
 
-    return NextResponse.json(
-      { error: 'Invalid comparison type' },
-      { status: 400 }
-    )
-  } catch (error: any) {
-    console.error('Error in comparison:', error)
-    return NextResponse.json(
-      { error: error.message || 'An error occurred' },
-      { status: 500 }
-    )
+    throw new FilterValidationError('Invalid comparison type')
+  } catch (error) {
+    return analyticsErrorResponse(error, 'comparison')
   }
 }
-

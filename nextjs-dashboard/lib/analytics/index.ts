@@ -7,4 +7,7 @@
 export * from './types'
 
 // Main analytics class
-export { SchedulingAnalytics, type ChartDataPoint, type ChartData, type AnalyticsFilters } from './scheduling'
+export { SchedulingAnalytics, fetchDistinctAppointmentValues, type ChartDataPoint, type ChartData, type AnalyticsFilters } from './scheduling'
+
+// Filter parsing / validation and timezone-safe date helpers
+export * from './filters'

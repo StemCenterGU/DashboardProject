@@ -1,31 +1,70 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createServerClient } from '@/lib/supabase-server'
-import { SchedulingAnalytics } from '@/lib/analytics'
-import { requirePermission } from '@/lib/auth'
+import { SchedulingAnalytics, parseAnalyticsFilters, analyticsErrorResponse } from '@/lib/analytics'
+import { requirePermission, authErrorStatus, type User } from '@/lib/auth'
 import { rateLimit, RateLimits } from '@/lib/rate-limit'
 import { productionLogger } from '@/lib/logger'
+
+/** Columns exported first, in this order; any other columns follow alphabetically. */
+const PREFERRED_COLUMNS = [
+  'appointment_id',
+  'appointment_date',
+  'start_time',
+  'end_time',
+  'duration',
+  'status',
+  'tutor_id',
+  'tutor_name',
+  'student_name',
+  'student_email',
+  'course_id',
+  'course_code',
+  'course_name',
+  'course_instructor',
+  'is_online',
+  'is_walk_in',
+  'is_missed',
+  'is_repeating',
+  'source',
+]
+
+/** Internal columns that are not useful in a spreadsheet */
+const EXCLUDED_COLUMNS = new Set(['attachment_path'])
+
+/**
+ * Escape one CSV cell (RFC 4180) and neutralise spreadsheet formula injection:
+ * values starting with = + - @ (or tab / carriage return) are prefixed with an apostrophe
+ * so Excel/Sheets treat them as text instead of executing them.
+ */
+function csvCell(value: unknown): string {
+  if (value === null || value === undefined) return ''
+  let str = typeof value === 'object' ? JSON.stringify(value) : String(value)
+  if (/^[=+\-@\t\r]/.test(str) && !/^-?\d+(\.\d+)?$/.test(str)) {
+    str = `'${str}`
+  }
+  if (/[",\r\n]/.test(str) || str !== str.trim()) {
+    str = `"${str.replace(/"/g, '""')}"`
+  }
+  return str
+}
 
 /**
  * Export appointments data as CSV
  * GET /api/analytics/export/csv
- * Requires: Authentication
+ * Requires: EXPORT_REPORTS permission
  * Rate limited: 2 requests per minute
  */
 export async function GET(request: NextRequest) {
+  let currentUser: User
   try {
-    // Require authentication for data export
-    const currentUser = await requirePermission('EXPORT_REPORTS')
-
-    // Apply very strict rate limiting for exports (2 requests per minute)
-    const rateLimitResult = rateLimit(request, RateLimits.veryStrict, currentUser.user_id)
-    if (!rateLimitResult.success) {
-      return rateLimitResult.response!
-    }
+    currentUser = await requirePermission('EXPORT_REPORTS')
   } catch (error) {
-    return NextResponse.json(
-      { error: 'Unauthorized - authentication required' },
-      { status: 401 }
-    )
+    return NextResponse.json({ error: 'Forbidden' }, { status: authErrorStatus(error) })
+  }
+
+  const rateLimitResult = rateLimit(request, RateLimits.veryStrict, currentUser.user_id)
+  if (!rateLimitResult.success) {
+    return rateLimitResult.response!
   }
 
   try {
@@ -36,135 +75,36 @@ export async function GET(request: NextRequest) {
         { status: 503 }
       )
     }
-    
-    const searchParams = request.nextUrl.searchParams
-    
-    // Parse all filter parameters
-    const filters: any = {}
-    
-    const dateRange = searchParams.get('date_range')
-    if (dateRange && dateRange !== 'all') {
-      filters.dateRange = dateRange
-    }
-    
-    const customStartDate = searchParams.get('custom_start_date')
-    const customEndDate = searchParams.get('custom_end_date')
-    if (customStartDate && customEndDate) {
-      filters.start_date = customStartDate
-      filters.end_date = customEndDate
-    }
-    
-    const tutorIds = searchParams.get('tutor_ids')
-    if (tutorIds) {
-      filters.tutor_ids = tutorIds.split(',')
-    }
-    
-    const courseIds = searchParams.get('course_ids')
-    if (courseIds) {
-      filters.course_ids = courseIds.split(',')
-    }
-    
-    const status = searchParams.get('status')
-    if (status) {
-      filters.status = status.split(',')
-    }
-    
-    const isOnline = searchParams.get('is_online')
-    if (isOnline !== null) {
-      filters.is_online = isOnline === 'true'
-    }
-    
-    const isWalkIn = searchParams.get('is_walk_in')
-    if (isWalkIn !== null) {
-      filters.is_walk_in = isWalkIn === 'true'
-    }
-    
-    const startTime = searchParams.get('start_time')
-    if (startTime) {
-      filters.start_time = startTime
-    }
-    
-    const endTime = searchParams.get('end_time')
-    if (endTime) {
-      filters.end_time = endTime
-    }
-    
-    const minDuration = searchParams.get('min_duration')
-    if (minDuration) {
-      filters.min_duration = parseFloat(minDuration)
-    }
-    
-    const maxDuration = searchParams.get('max_duration')
-    if (maxDuration) {
-      filters.max_duration = parseFloat(maxDuration)
-    }
-    
-    const dayOfWeek = searchParams.get('day_of_week')
-    if (dayOfWeek) {
-      filters.day_of_week = dayOfWeek.split(',').map(Number)
-    }
-    
-    const courseInstructor = searchParams.get('course_instructor')
-    if (courseInstructor) {
-      filters.course_instructor = courseInstructor.split(',')
-    }
-    
-    const isRepeating = searchParams.get('is_repeating')
-    if (isRepeating !== null) {
-      filters.is_repeating = isRepeating === 'true'
-    }
-    
-    // Get appointments with filters
+
+    const filters = parseAnalyticsFilters(request.nextUrl.searchParams)
     const analytics = new SchedulingAnalytics(supabase)
     const appointments = await analytics.getAppointments(filters)
-    
-    // Convert to CSV format
+
     if (appointments.length === 0) {
-      return new NextResponse('No data available for export', {
-        status: 404,
-        headers: {
-          'Content-Type': 'text/csv',
-          'Content-Disposition': 'attachment; filename="appointments.csv"'
-        }
-      })
+      return NextResponse.json(
+        { error: 'No appointments match the current filters' },
+        { status: 404 }
+      )
     }
-    
-    // Get all unique keys from appointments
+
     const allKeys = new Set<string>()
+    appointments.forEach((apt: any) => Object.keys(apt).forEach(key => allKeys.add(key)))
+    EXCLUDED_COLUMNS.forEach(key => allKeys.delete(key))
+    const headers = [
+      ...PREFERRED_COLUMNS.filter(key => allKeys.has(key)),
+      ...Array.from(allKeys).filter(key => !PREFERRED_COLUMNS.includes(key)).sort(),
+    ]
+
+    const csvRows = [headers.map(csvCell).join(',')]
     appointments.forEach((apt: any) => {
-      Object.keys(apt).forEach(key => allKeys.add(key))
+      csvRows.push(headers.map(header => csvCell(apt[header])).join(','))
     })
-    
-    const headers = Array.from(allKeys).sort()
-    
-    // Create CSV content
-    const csvRows: string[] = []
-    
-    // Add headers
-    csvRows.push(headers.map(h => `"${h}"`).join(','))
-    
-    // Add data rows
-    appointments.forEach((apt: any) => {
-      const row = headers.map(header => {
-        const value = apt[header]
-        if (value === null || value === undefined) {
-          return '""'
-        }
-        // Escape quotes and wrap in quotes
-        const stringValue = String(value).replace(/"/g, '""')
-        return `"${stringValue}"`
-      })
-      csvRows.push(row.join(','))
-    })
-    
-    const csvContent = csvRows.join('\n')
-    
-    // Generate filename with timestamp
+    // BOM so Excel opens the file as UTF-8; CRLF line endings per RFC 4180
+    const csvContent = '﻿' + csvRows.join('\r\n') + '\r\n'
+
     const timestamp = new Date().toISOString().split('T')[0]
     const filename = `appointments_export_${timestamp}.csv`
 
-    // Audit log the export
-    const currentUser = await requirePermission('EXPORT_REPORTS')
     productionLogger.audit('csv_export', currentUser.user_id, {
       recordCount: appointments.length,
       filename,
@@ -174,15 +114,11 @@ export async function GET(request: NextRequest) {
     return new NextResponse(csvContent, {
       headers: {
         'Content-Type': 'text/csv; charset=utf-8',
-        'Content-Disposition': `attachment; filename="${filename}"`
-      }
+        'Content-Disposition': `attachment; filename="${filename}"`,
+        'Cache-Control': 'no-store',
+      },
     })
-  } catch (error: any) {
-    console.error('Error exporting CSV:', error)
-    return NextResponse.json(
-      { error: error.message || 'Failed to export CSV' },
-      { status: 500 }
-    )
+  } catch (error) {
+    return analyticsErrorResponse(error, 'CSV export')
   }
 }
-

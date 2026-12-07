@@ -1,7 +1,37 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { requirePermission, authErrorStatus } from '@/lib/auth'
 import { createServerClient } from '@/lib/supabase-server'
-import { SchedulingAnalytics } from '@/lib/analytics'
+import {
+  SchedulingAnalytics,
+  FilterValidationError,
+  parseAnalyticsFilters,
+  analyticsErrorResponse,
+  dayOfWeekFromDateString,
+  hourFromTime,
+} from '@/lib/analytics'
+
+const DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday']
+const TIME_SLOTS = [
+  '8:00-10:00', '10:00-12:00', '12:00-14:00',
+  '14:00-16:00', '16:00-18:00', '18:00-20:00', '20:00-22:00',
+]
+
+function timeSlotFor(hour: number): string | null {
+  if (hour < 8 || hour >= 22) return null
+  return TIME_SLOTS[Math.floor((hour - 8) / 2)]
+}
+
+/** Largest cell value in the formatted rows (only the cells that are displayed). */
+function maxCell(rows: Record<string, string | number>[], columns: (string | number)[]): number {
+  let max = 0
+  for (const row of rows) {
+    for (const col of columns) {
+      const v = Number(row[col] ?? 0)
+      if (v > max) max = v
+    }
+  }
+  return max
+}
 
 export async function GET(request: NextRequest) {
   try {
@@ -13,154 +43,85 @@ export async function GET(request: NextRequest) {
   try {
     const supabase = await createServerClient()
     if (!supabase) {
-      return NextResponse.json(
-        { error: 'Database not configured' },
-        { status: 503 }
-      )
+      return NextResponse.json({ error: 'Database not configured' }, { status: 503 })
     }
     const analytics = new SchedulingAnalytics(supabase)
 
     const searchParams = request.nextUrl.searchParams
     const heatmapType = searchParams.get('type') || 'day_hour'
+    if (!['day_hour', 'tutor_day', 'course_timeslot'].includes(heatmapType)) {
+      throw new FilterValidationError('Invalid heatmap type')
+    }
 
-    const filters: any = {}
-    const startDate = searchParams.get('start_date')
-    const endDate = searchParams.get('end_date')
-    if (startDate) filters.start_date = startDate
-    if (endDate) filters.end_date = endDate
+    const filters = parseAnalyticsFilters(searchParams)
+    const appointments = await analytics.getAppointments(filters)
 
     if (heatmapType === 'day_hour') {
-      // Day × Hour heatmap
-      const appointments = await analytics.getAppointments(filters)
-      
-      const heatmapData: { [key: string]: number } = {}
-      const days = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday']
-      
+      const counts: Record<string, number> = {}
       appointments.forEach((apt: any) => {
-        if (apt.appointment_date && apt.start_time) {
-          const date = new Date(apt.appointment_date)
-          const dayName = days[date.getDay()]
-          const hour = parseInt(apt.start_time.split(':')[0])
-          
-          const key = `${dayName}_${hour}`
-          heatmapData[key] = (heatmapData[key] || 0) + 1
-        }
+        const dow = dayOfWeekFromDateString(apt.appointment_date)
+        const hour = hourFromTime(apt.start_time)
+        if (dow === null || hour === null) return
+        const key = `${dow}_${hour}`
+        counts[key] = (counts[key] || 0) + 1
       })
 
-      // Format for frontend
-      const formattedData = days.map(day => {
-        const row: { day: string; [key: number]: number } = { day }
-        for (let hour = 0; hour < 24; hour++) {
-          row[hour] = heatmapData[`${day}_${hour}`] || 0
-        }
+      const hours = Array.from({ length: 24 }, (_, h) => h)
+      const data = DAYS.map((day, dow) => {
+        const row: Record<string, string | number> = { day }
+        hours.forEach(h => { row[h] = counts[`${dow}_${h}`] || 0 })
         return row
       })
-
-      return NextResponse.json({
-        type: 'day_hour',
-        data: formattedData,
-        max_value: Math.max(...Object.values(heatmapData), 0)
-      })
+      return NextResponse.json({ type: 'day_hour', columns: hours, data, max_value: maxCell(data, hours) })
     }
 
     if (heatmapType === 'tutor_day') {
-      // Tutor × Day heatmap
-      const appointments = await analytics.getAppointments(filters)
       const { data: tutors } = await supabase.from('tutors').select('tutor_id, tutor_name')
-      const tutorMap = new Map(tutors?.map((t: any) => [t.tutor_id, t.tutor_name]) || [])
-      
-      const days = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday']
-      const heatmapData: { [key: string]: number } = {}
-      
+      const tutorMap = new Map<string, string>((tutors || []).map((t: any) => [t.tutor_id, t.tutor_name]))
+
+      // Keyed by tutor_id so two tutors with the same name don't merge
+      const rows = new Map<string, Record<string, string | number>>()
       appointments.forEach((apt: any) => {
-        if (apt.appointment_date && apt.tutor_id) {
-          const date = new Date(apt.appointment_date)
-          const dayName = days[date.getDay()]
-          const tutorName = tutorMap.get(apt.tutor_id) || `Tutor ${apt.tutor_id}`
-          
-          const key = `${tutorName}_${dayName}`
-          heatmapData[key] = (heatmapData[key] || 0) + 1
+        const dow = dayOfWeekFromDateString(apt.appointment_date)
+        if (dow === null || !apt.tutor_id) return
+        let row = rows.get(apt.tutor_id)
+        if (!row) {
+          row = { tutor: tutorMap.get(apt.tutor_id) || apt.tutor_name || 'Unknown tutor' }
+          DAYS.forEach(d => { row![d] = 0 })
+          rows.set(apt.tutor_id, row)
         }
+        row[DAYS[dow]] = Number(row[DAYS[dow]]) + 1
       })
 
-      // Format for frontend
-      const tutorNames = Array.from(new Set(Array.from(tutorMap.values())))
-      const formattedData = tutorNames.map(tutorName => {
-        const row: { tutor: string; [key: string]: string | number } = { tutor: tutorName }
-        days.forEach(day => {
-          row[day] = heatmapData[`${tutorName}_${day}`] || 0
-        })
-        return row
-      })
-
-      return NextResponse.json({
-        type: 'tutor_day',
-        data: formattedData,
-        max_value: Math.max(...Object.values(heatmapData), 0)
-      })
+      const data = Array.from(rows.values()).sort((a, b) => String(a.tutor).localeCompare(String(b.tutor)))
+      return NextResponse.json({ type: 'tutor_day', columns: DAYS, data, max_value: maxCell(data, DAYS) })
     }
 
-    if (heatmapType === 'course_timeslot') {
-      // Course × Time Slot heatmap
-      const appointments = await analytics.getAppointments(filters)
-      
-      const timeSlots = [
-        '8:00-10:00', '10:00-12:00', '12:00-14:00', 
-        '14:00-16:00', '16:00-18:00', '18:00-20:00', '20:00-22:00'
-      ]
-      
-      const heatmapData: { [key: string]: number } = {}
-      const courseSet = new Set<string>()
-      
-      appointments.forEach((apt: any) => {
-        if (apt.start_time && apt.course_name) {
-          const hour = parseInt(apt.start_time.split(':')[0])
-          let timeSlot = ''
-          
-          if (hour >= 8 && hour < 10) timeSlot = '8:00-10:00'
-          else if (hour >= 10 && hour < 12) timeSlot = '10:00-12:00'
-          else if (hour >= 12 && hour < 14) timeSlot = '12:00-14:00'
-          else if (hour >= 14 && hour < 16) timeSlot = '14:00-16:00'
-          else if (hour >= 16 && hour < 18) timeSlot = '16:00-18:00'
-          else if (hour >= 18 && hour < 20) timeSlot = '18:00-20:00'
-          else if (hour >= 20 && hour < 22) timeSlot = '20:00-22:00'
-          else timeSlot = 'Other'
-          
-          const courseName = apt.course_name || 'No course'
-          courseSet.add(courseName)
-          
-          const key = `${courseName}_${timeSlot}`
-          heatmapData[key] = (heatmapData[key] || 0) + 1
-        }
-      })
+    // course_timeslot
+    const rows = new Map<string, Record<string, string | number>>()
+    appointments.forEach((apt: any) => {
+      const hour = hourFromTime(apt.start_time)
+      if (hour === null) return
+      const slot = timeSlotFor(hour)
+      if (!slot) return
+      const courseName = apt.course_name || 'No course'
+      let row = rows.get(courseName)
+      if (!row) {
+        row = { course: courseName }
+        TIME_SLOTS.forEach(s => { row![s] = 0 })
+        rows.set(courseName, row)
+      }
+      row[slot] = Number(row[slot]) + 1
+    })
 
-      // Format for frontend
-      const courseNames = Array.from(courseSet).sort()
-      const formattedData = courseNames.map(courseName => {
-        const row: { course: string; [key: string]: string | number } = { course: courseName }
-        timeSlots.forEach(slot => {
-          row[slot] = heatmapData[`${courseName}_${slot}`] || 0
-        })
-        return row
-      })
-
-      return NextResponse.json({
-        type: 'course_timeslot',
-        data: formattedData,
-        max_value: Math.max(...Object.values(heatmapData), 0)
-      })
-    }
-
-    return NextResponse.json(
-      { error: 'Invalid heatmap type' },
-      { status: 400 }
-    )
-  } catch (error: any) {
-    console.error('Error generating heatmap:', error)
-    return NextResponse.json(
-      { error: error.message || 'An error occurred' },
-      { status: 500 }
-    )
+    const data = Array.from(rows.values()).sort((a, b) => String(a.course).localeCompare(String(b.course)))
+    return NextResponse.json({
+      type: 'course_timeslot',
+      columns: TIME_SLOTS,
+      data,
+      max_value: maxCell(data, TIME_SLOTS),
+    })
+  } catch (error) {
+    return analyticsErrorResponse(error, 'heatmap')
   }
 }
-

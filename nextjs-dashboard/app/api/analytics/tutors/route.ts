@@ -37,7 +37,7 @@ export async function GET() {
     return NextResponse.json(tutorsList)
   } catch (error: any) {
     console.error('Error getting tutors:', error)
-    return NextResponse.json([], { status: 500 })
+    return NextResponse.json({ error: 'Failed to load tutors' }, { status: 500 })
   }
 }
 

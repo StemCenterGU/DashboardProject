@@ -20,23 +20,24 @@ export async function GET() {
 
     const { data: courses, error } = await supabase
       .from('courses')
-      .select('course_id, course_code, course_name')
-      .eq('active', true)
+      .select('id, code, name')
+      .order('code', { ascending: true })
 
     if (error) {
       throw error
     }
 
     const coursesList = courses?.map(course => ({
-      course_id: course.course_id,
-      course_code: course.course_code || '',
-      course_name: course.course_name || `Course ${course.course_id}`
+      // courses table columns are id / code / name
+      course_id: String(course.id),
+      course_code: course.code || '',
+      course_name: course.name || course.code || `Course ${course.id}`
     })) || []
 
     return NextResponse.json(coursesList)
   } catch (error: any) {
     console.error('Error getting courses:', error)
-    return NextResponse.json([], { status: 500 })
+    return NextResponse.json({ error: 'Failed to load courses' }, { status: 500 })
   }
 }
 

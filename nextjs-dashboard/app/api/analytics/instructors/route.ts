@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server'
 import { requirePermission, authErrorStatus } from '@/lib/auth'
 import { createServerClient } from '@/lib/supabase-server'
+import { fetchDistinctAppointmentValues } from '@/lib/analytics'
 
 export async function GET() {
   try {
@@ -12,38 +13,14 @@ export async function GET() {
   try {
     const supabase = await createServerClient()
     if (!supabase) {
-      return NextResponse.json(
-        { error: 'Database not configured' },
-        { status: 503 }
-      )
+      return NextResponse.json({ error: 'Database not configured' }, { status: 503 })
     }
 
-    // Get unique course instructors from appointments table
-    const { data: appointments, error } = await supabase
-      .from('appointments')
-      .select('course_instructor')
-      .not('course_instructor', 'is', null)
-      .neq('course_instructor', '')
-
-    if (error) {
-      throw error
-    }
-
-    // Extract unique instructors
-    const uniqueInstructors = Array.from(
-      new Set(appointments?.map(apt => apt.course_instructor).filter(Boolean))
-    ).sort()
-
-    // Map to label format
-    const instructorOptions = uniqueInstructors.map(instructor => ({
-      value: instructor,
-      label: instructor
-    }))
-
-    return NextResponse.json(instructorOptions)
-  } catch (error: any) {
+    // Distinct course instructors across all appointments (paged past the 1000-row limit)
+    const instructors = await fetchDistinctAppointmentValues(supabase, 'course_instructor')
+    return NextResponse.json(instructors.map(instructor => ({ value: instructor, label: instructor })))
+  } catch (error) {
     console.error('Error getting instructors:', error)
-    return NextResponse.json([], { status: 500 })
+    return NextResponse.json({ error: 'Failed to load instructors' }, { status: 500 })
   }
 }
-
