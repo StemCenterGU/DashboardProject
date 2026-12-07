@@ -3,6 +3,8 @@
 import { useState, useEffect } from "react"
 import { Card, CardContent } from "@/components/ui/card"
 import { Loader2 } from "lucide-react"
+import { Button } from "@/components/ui/button"
+import { cn } from "@/lib/utils"
 import { format, parseISO } from "date-fns"
 
 /** Same as ScheduleGrid: "Feb. 16: Monday" */
@@ -79,6 +81,32 @@ interface WeekAsDayGridsProps {
 const slotKey = (tutorId: string, dateStr: string, hour: number) =>
   `${tutorId}|${dateStr}|${hour}`
 
+/** Cell colors for a booked slot, by appointment status */
+function bookedCellClass(apt: AppointmentDetail | undefined): string {
+  if (!apt || apt.is_restricted) return "bg-stone-300 text-stone-700 cursor-not-allowed"
+  if (apt.is_walk_in) return "bg-stone-200 text-stone-700 border-dashed border-stone-400 hover:bg-stone-300 cursor-pointer"
+  if (apt.status === "completed") return "bg-brand-700 text-white hover:bg-brand-800 cursor-pointer"
+  return "bg-brand-100 text-brand-800 hover:bg-brand-200 cursor-pointer"
+}
+
+export function ScheduleLegend() {
+  const item = (cls: string, label: string) => (
+    <span className="inline-flex items-center gap-1.5">
+      <span className={cn("inline-block h-3.5 w-5 rounded-sm border", cls)} />
+      {label}
+    </span>
+  )
+  return (
+    <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
+      {item("bg-white border-stone-300", "Available")}
+      {item("bg-brand-100 border-brand-200", "Booked (yours)")}
+      {item("bg-brand-700 border-brand-700", "Completed")}
+      {item("bg-stone-300 border-stone-300", "Booked")}
+      {item("bg-stone-100 border-stone-200", "Unavailable / past")}
+    </div>
+  )
+}
+
 export function WeekAsDayGrids({
   weekStart,
   staffFilter = "all",
@@ -90,10 +118,13 @@ export function WeekAsDayGrids({
 }: WeekAsDayGridsProps) {
   const [data, setData] = useState<WeekData | null>(null)
   const [loading, setLoading] = useState(true)
+  const [error, setError] = useState<string | null>(null)
+  const [reloadKey, setReloadKey] = useState(0)
 
   useEffect(() => {
     let cancelled = false
     setLoading(true)
+    setError(null)
     const params = new URLSearchParams({ week_start: weekStart })
     if (meetingTypeFilter && meetingTypeFilter !== "all") {
       params.set("meeting_type", meetingTypeFilter)
@@ -120,18 +151,21 @@ export function WeekAsDayGrids({
       }
     }
     fetch(`${apiPath}?${params.toString()}`)
-      .then((res) => {
+      .then(async (res) => {
+        const json = await res.json().catch(() => null)
         if (!res.ok) {
-          throw new Error(`Failed to fetch: ${res.status}`)
+          throw new Error(json?.error || `Failed to load schedule (${res.status})`)
         }
-        return res.json()
+        return json
       })
       .then((json) => {
         if (!cancelled) setData(json)
       })
-      .catch((error) => {
-        console.error("Error fetching week schedule:", error)
-        if (!cancelled) setData(null)
+      .catch((err: Error) => {
+        if (!cancelled) {
+          setData(null)
+          setError(err.message || "Failed to load schedule.")
+        }
       })
       .finally(() => {
         if (!cancelled) setLoading(false)
@@ -139,7 +173,7 @@ export function WeekAsDayGrids({
     return () => {
       cancelled = true
     }
-  }, [apiPath, weekStart, meetingTypeFilter, courseFilter])
+  }, [apiPath, weekStart, meetingTypeFilter, courseFilter, reloadKey])
 
   const tutors = data?.tutors ?? []
   const days = data?.days ?? []
@@ -173,33 +207,39 @@ export function WeekAsDayGrids({
   if (!data) {
     return (
       <Card>
-        <CardContent className="py-12">
-          <div className="text-center text-red-500">Failed to load schedule.</div>
+        <CardContent className="py-12 flex flex-col items-center gap-3">
+          <p className="text-center text-destructive">{error || "Failed to load schedule."}</p>
+          <Button variant="outline" size="sm" onClick={() => setReloadKey((k) => k + 1)}>
+            Try again
+          </Button>
         </CardContent>
       </Card>
     )
   }
 
+  const now = new Date()
+
   return (
     <div className="space-y-6">
-      {days.map((day) => {
+      <ScheduleLegend />
+      {filteredTutors.length > 0 && days.map((day) => {
         const tutorsForDay = filteredTutors.filter((tutor) =>
           hasAnySlotForDay(tutor.tutor_id, day.date)
         )
         return (
-        <Card key={day.date}>
+        <Card key={day.date} className="overflow-hidden">
           <CardContent className="p-0">
             <div className="overflow-x-auto">
-              <table className="w-full border-collapse min-w-[600px]">
+              <table className="w-full border-collapse min-w-[600px] text-sm">
                 <thead>
                   <tr>
-                    <th className="border border-gray-300 bg-blue-700 text-white p-3 text-left font-semibold sticky left-0 z-10 shadow-md min-w-[140px]">
+                    <th className="border border-border bg-primary text-primary-foreground px-3 py-2.5 text-left font-semibold sticky left-0 z-10 min-w-[160px]">
                       {formatDateHeader(day.date)}
                     </th>
                     {hours.map((hour) => (
                       <th
                         key={hour}
-                        className="border border-gray-300 bg-blue-700 text-white p-3 text-center font-semibold min-w-[100px]"
+                        className="border border-border bg-primary text-primary-foreground px-3 py-2.5 text-center font-medium min-w-[100px]"
                       >
                         {formatTimeLabel(hour)}
                       </th>
@@ -207,65 +247,57 @@ export function WeekAsDayGrids({
                   </tr>
                 </thead>
                 <tbody>
+                  {tutorsForDay.length === 0 && (
+                    <tr>
+                      <td colSpan={hours.length + 1} className="border border-border px-3 py-4 text-center text-muted-foreground">
+                        No tutors scheduled this day.
+                      </td>
+                    </tr>
+                  )}
                   {tutorsForDay.map((tutor) => (
                     <tr key={tutor.tutor_id}>
-                      <td className="border border-gray-300 bg-gray-50 p-3 font-medium sticky left-0 z-10 shadow-md">
-                        <div className="flex items-center gap-2">
-                          <span className="text-gray-500 text-sm">✎</span>
-                          <span>{tutor.tutor_name}</span>
-                        </div>
+                      <td className="border border-border bg-muted px-3 py-2.5 font-medium sticky left-0 z-10">
+                        {tutor.tutor_name}
                       </td>
                       {hours.map((hour) => {
                         const key = slotKey(tutor.tutor_id, day.date, hour)
                         const status = slotStatus[key]
-                        let isAvailable = status === "available"
+                        const appointment = slotAppointments[key]
                         const isBooked = status === "booked"
-                        const isRestricted = isBooked && slotAppointments[key]?.is_restricted === true
+                        const isRestricted = isBooked && (appointment?.is_restricted === true || !appointment?.appointment_id)
 
-                        // Check if this slot is in the past
-                        const now = new Date()
-                        const slotDate = new Date(day.date + "T00:00:00")
+                        // Slots that have already started can't be booked
+                        const slotDate = parseISO(day.date)
                         slotDate.setHours(hour, 0, 0, 0)
                         const isPast = slotDate < now
+                        const isAvailable = status === "available" && !isPast
 
-                        // Disable past slots
-                        if (isPast && isAvailable) {
-                          isAvailable = false
-                        }
-
-                        let cellClass =
-                          "border border-gray-300 p-2 min-h-[50px] transition-colors "
-                        if (isRestricted) {
-                          cellClass += "bg-orange-300 cursor-not-allowed"
-                        } else if (isBooked) {
-                          cellClass += "bg-orange-500 hover:bg-orange-600 cursor-pointer"
+                        let cellClass = "border border-border px-2 py-2 h-11 text-xs transition-colors "
+                        if (isBooked) {
+                          cellClass += bookedCellClass(isRestricted ? undefined : appointment)
                         } else if (isAvailable) {
-                          cellClass += "bg-white hover:bg-gray-100 cursor-pointer"
+                          cellClass += "bg-white hover:bg-brand-50 cursor-pointer"
                         } else {
-                          cellClass += "bg-gray-600 hover:bg-gray-700 cursor-not-allowed"
+                          cellClass += "bg-stone-100 cursor-not-allowed"
                         }
 
-                        let title = isAvailable
+                        const title = isAvailable
                           ? `Available - ${formatTimeLabel(hour)}`
                           : isRestricted
                             ? "Booked"
                             : isBooked
-                            ? `Booked - ${slotAppointments[key]?.student_name ?? "Click for details"}`
-                            : "Not available"
+                              ? `Booked - ${appointment?.student_name ?? "Click for details"}`
+                              : status === "available"
+                                ? "Past time slot - unavailable"
+                                : "Not available"
 
-                        // Update title for past slots
-                        if (isPast && status === "available") {
-                          title = "Past time slot - unavailable"
-                        }
+                        const clickable = (isAvailable && !!onSlotClick) || (isBooked && !isRestricted && !!onBookedSlotClick)
 
                         const handleClick = () => {
-                          if (isAvailable && !isPast && onSlotClick) {
+                          if (isAvailable && onSlotClick) {
                             onSlotClick(tutor.tutor_id, tutor.tutor_name, day.date, hour)
-                          } else if (isBooked && !isRestricted && onBookedSlotClick) {
-                            const appointment = slotAppointments[key]
-                            if (appointment) {
-                              onBookedSlotClick(appointment, tutor.tutor_name, day.date, hour)
-                            }
+                          } else if (isBooked && !isRestricted && onBookedSlotClick && appointment) {
+                            onBookedSlotClick(appointment, tutor.tutor_name, day.date, hour)
                           }
                         }
 
@@ -274,8 +306,23 @@ export function WeekAsDayGrids({
                             key={hour}
                             className={cellClass}
                             title={title}
-                            onClick={handleClick}
-                          />
+                            onClick={clickable ? handleClick : undefined}
+                            role={clickable ? "button" : undefined}
+                            tabIndex={clickable ? 0 : undefined}
+                            aria-label={title}
+                            onKeyDown={clickable ? (e) => {
+                              if (e.key === "Enter" || e.key === " ") {
+                                e.preventDefault()
+                                handleClick()
+                              }
+                            } : undefined}
+                          >
+                            {isBooked && (
+                              <span className={cn("block truncate", appointment?.status === "cancelled" && "line-through")}>
+                                {isRestricted ? "Booked" : appointment?.student_name}
+                              </span>
+                            )}
+                          </td>
                         )
                       })}
                     </tr>
@@ -289,7 +336,7 @@ export function WeekAsDayGrids({
       {filteredTutors.length === 0 && (
         <Card>
           <CardContent className="py-8 text-center text-muted-foreground">
-            No tutors to display.
+            No tutors match the selected filters this week.
           </CardContent>
         </Card>
       )}

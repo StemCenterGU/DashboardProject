@@ -23,6 +23,8 @@ interface Appointment {
   is_online: boolean | null
   is_walk_in: boolean | null
   is_missed: boolean | null
+  /** Someone else's booking: details hidden by the API */
+  is_restricted?: boolean
 }
 
 interface Availability {
@@ -130,7 +132,8 @@ interface ScheduleGridProps {
 }
 
 export function ScheduleGrid({ value, onChange }: ScheduleGridProps = {}) {
-  const [internalDate, setInternalDate] = useState(new Date().toISOString().split("T")[0])
+  // Local date (toISOString would give tomorrow's date in the evening, US time)
+  const [internalDate, setInternalDate] = useState(() => format(new Date(), "yyyy-MM-dd"))
   const selectedDate = value ?? internalDate
   const setSelectedDate = (d: string) => {
     if (onChange) onChange(d)
@@ -147,7 +150,8 @@ export function ScheduleGrid({ value, onChange }: ScheduleGridProps = {}) {
     try {
       const response = await fetch(`/api/scheduling/schedule-grid?date=${date}`)
       if (!response.ok) {
-        throw new Error("Failed to fetch schedule data")
+        const body = await response.json().catch(() => null)
+        throw new Error(body?.error || "Failed to fetch schedule data")
       }
       const data = await response.json()
       setScheduleData(data)
@@ -203,7 +207,10 @@ export function ScheduleGrid({ value, onChange }: ScheduleGridProps = {}) {
     return (
       <Card>
         <CardContent className="py-12">
-          <div className="text-center text-red-500">Error: {error}</div>
+          <div className="flex flex-col items-center gap-3">
+            <p className="text-center text-destructive">{error}</p>
+            <Button variant="outline" size="sm" onClick={() => fetchScheduleData(selectedDate)}>Try again</Button>
+          </div>
         </CardContent>
       </Card>
     )
@@ -251,13 +258,13 @@ export function ScheduleGrid({ value, onChange }: ScheduleGridProps = {}) {
             <table className="w-full border-collapse">
               <thead>
                 <tr>
-                  <th className="border border-gray-300 bg-blue-700 text-white p-3 text-left font-semibold sticky left-0 z-10 shadow-md">
+                  <th className="border border-border bg-primary text-primary-foreground p-3 text-left font-semibold sticky left-0 z-10 shadow-md">
                     {formatDateHeader(scheduleData.date)}
                   </th>
                   {timeLabels.map((time, index) => (
                     <th
                       key={index}
-                      className="border border-gray-300 bg-blue-700 text-white p-3 text-center font-semibold min-w-[100px]"
+                      className="border border-border bg-primary text-primary-foreground p-3 text-center font-semibold min-w-[100px]"
                     >
                       {time}
                     </th>
@@ -267,11 +274,8 @@ export function ScheduleGrid({ value, onChange }: ScheduleGridProps = {}) {
               <tbody>
                 {scheduleData.tutors.map((tutor) => (
                   <tr key={tutor.tutor_id}>
-                    <td className="border border-gray-300 bg-gray-50 p-3 font-medium sticky left-0 z-10 shadow-md">
-                      <div className="flex items-center gap-2">
-                        <span className="text-gray-500 text-sm">✎</span>
-                        <span>{tutor.tutor_name}</span>
-                      </div>
+                    <td className="border border-border bg-muted p-3 font-medium sticky left-0 z-10">
+                      {tutor.tutor_name}
                     </td>
                     {timeSlots.map((timeSlot, index) => {
                       const status = getCellStatus(
@@ -286,37 +290,38 @@ export function ScheduleGrid({ value, onChange }: ScheduleGridProps = {}) {
                         scheduleData.appointments
                       )
 
-                      let cellClass = "border border-gray-300 p-2 min-h-[50px] transition-colors "
+                      let cellClass = "border border-border p-2 min-h-[50px] text-xs transition-colors "
                       if (status === "booked") {
-                        // Priority: Walk-in (green) > No-show (yellow) > Online (blue) > Regular (orange)
-                        const isWalkIn = appointment?.is_walk_in === true
-                        const isMissed = appointment?.is_missed === true
-                        const isOnline = appointment?.is_online === true
-                        
-                        if (isWalkIn) {
-                          cellClass += "bg-green-500 hover:bg-green-600 cursor-pointer"
-                        } else if (isMissed) {
-                          cellClass += "bg-yellow-500 hover:bg-yellow-600 cursor-pointer"
-                        } else if (isOnline) {
-                          cellClass += "bg-blue-500 hover:bg-blue-600 cursor-pointer"
+                        if (appointment?.is_restricted) {
+                          cellClass += "bg-stone-300 text-stone-700 cursor-not-allowed"
+                        } else if (appointment?.status === "cancelled") {
+                          cellClass += "bg-stone-100 text-stone-500 line-through"
+                        } else if (appointment?.is_missed || appointment?.status === "no_show" || appointment?.status === "missed") {
+                          cellClass += "bg-destructive/10 text-destructive"
+                        } else if (appointment?.is_walk_in) {
+                          cellClass += "bg-stone-200 text-stone-700 border-dashed"
+                        } else if (appointment?.status === "completed") {
+                          cellClass += "bg-brand-700 text-white"
                         } else {
-                          cellClass += "bg-orange-500 hover:bg-orange-600 cursor-pointer"
+                          cellClass += "bg-brand-100 text-brand-800"
                         }
                       } else if (status === "available") {
-                        cellClass += "bg-white hover:bg-gray-100 cursor-pointer border-gray-300"
+                        cellClass += "bg-white"
                       } else {
-                        cellClass += "bg-gray-600 hover:bg-gray-700 cursor-not-allowed"
+                        cellClass += "bg-stone-100 cursor-not-allowed"
                       }
 
-                      const appointmentInfo = appointment 
-                        ? `${appointment.student_name} - ${appointment.course_name || "No course"}${appointment.is_online ? " (Online)" : ""}`
+                      const appointmentInfo = appointment
+                        ? appointment.is_restricted
+                          ? "Booked"
+                          : `${appointment.student_name} - ${appointment.course_name || "No course"}${appointment.is_online ? " (Online)" : ""}`
                         : status
 
                       return (
                         <td key={index} className={cellClass} title={appointmentInfo}>
                           {appointment && (
-                            <div className="text-xs text-white font-medium">
-                              {appointment.student_name}
+                            <div className="font-medium truncate">
+                              {appointment.is_restricted ? "Booked" : appointment.student_name}
                             </div>
                           )}
                         </td>

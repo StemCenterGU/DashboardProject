@@ -18,7 +18,8 @@ import { TodayAppointments, UpcomingAppointments } from "@/components/scheduling
 import { AppointmentBookingDialog } from "@/components/appointment-booking-dialog"
 import { AppointmentDetailDialog } from "@/components/appointment-detail-dialog"
 import { useUser } from "@/contexts/AuthContext"
-import { isStaff } from "@/lib/roles"
+import { isStaff, isFullAccess } from "@/lib/roles"
+import { formatTime12 } from "@/components/scheduling/appointment-card"
 
 interface Appointment {
   appointment_id: string
@@ -59,6 +60,11 @@ interface FocusOption {
 export default function SchedulingPage() {
   const { role } = useUser()
   const showStaffTabs = isStaff(role)
+  const canAddTutor = isFullAccess(role)
+  const [loadError, setLoadError] = useState<string | null>(null)
+  const [newTutorName, setNewTutorName] = useState("")
+  const [addingTutor, setAddingTutor] = useState(false)
+  const [addTutorError, setAddTutorError] = useState<string | null>(null)
   const [activeTab, setActiveTab] = useState("schedule")
   const [todayAppointments, setTodayAppointments] = useState<Appointment[]>([])
   const [upcomingAppointments, setUpcomingAppointments] = useState<Appointment[]>([])
@@ -134,6 +140,7 @@ export default function SchedulingPage() {
   }
 
   useEffect(() => {
+    setLoadError(null)
     if (activeTab === "appointments") {
       fetchTodayAppointments()
       fetchUpcomingAppointments(currentPage)
@@ -170,9 +177,12 @@ export default function SchedulingPage() {
       if (response.ok) {
         const data = await response.json()
         setTodayAppointments(data.appointments || [])
+      } else {
+        setLoadError("Couldn't load today's appointments. Please refresh to try again.")
       }
     } catch (error) {
       console.error("Error fetching today's appointments:", error)
+      setLoadError("Couldn't load appointments. Check your connection and try again.")
     } finally {
       setLoading(prev => ({ ...prev, today: false }))
     }
@@ -186,14 +196,46 @@ export default function SchedulingPage() {
       const response = await fetch(`/api/scheduling/appointments?limit=${itemsPerPage}&page=${page}&start_date=${tomorrow}&sort=asc`)
       if (response.ok) {
         const data = await response.json()
-        setUpcomingAppointments(data.appointments || [])
-        setTotalPages(data.totalPages || 1)
+        const pages = Math.max(1, data.totalPages || 1)
+        setTotalPages(pages)
         setTotalCount(data.total || 0)
+        if (page > pages) {
+          // A cancellation emptied the last page: step back instead of showing nothing
+          setCurrentPage(pages)
+          return
+        }
+        setUpcomingAppointments(data.appointments || [])
+      } else {
+        setLoadError("Couldn't load upcoming appointments. Please refresh to try again.")
       }
     } catch (error) {
       console.error("Error fetching upcoming appointments:", error)
+      setLoadError("Couldn't load appointments. Check your connection and try again.")
     } finally {
       setLoading(prev => ({ ...prev, upcoming: false }))
+    }
+  }
+
+  const handleAddTutor = async (e: React.FormEvent) => {
+    e.preventDefault()
+    const name = newTutorName.trim()
+    if (!name || addingTutor) return
+    setAddingTutor(true)
+    setAddTutorError(null)
+    try {
+      const res = await fetch("/api/scheduling/tutors", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ tutor_name: name }),
+      })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) throw new Error(data.error || "Failed to add tutor")
+      setNewTutorName("")
+      fetchTutors()
+    } catch (err: any) {
+      setAddTutorError(err.message || "Failed to add tutor")
+    } finally {
+      setAddingTutor(false)
     }
   }
 
@@ -210,6 +252,8 @@ export default function SchedulingPage() {
       if (response.ok) {
         const data = await response.json()
         setTutors(data.tutors || [])
+      } else {
+        setLoadError("Couldn't load tutors. Please refresh to try again.")
       }
     } catch (error) {
       console.error("Error fetching tutors:", error)
@@ -225,6 +269,8 @@ export default function SchedulingPage() {
       if (response.ok) {
         const data = await response.json()
         setAvailability(data.availability || [])
+      } else {
+        setLoadError("Couldn't load availability. Please refresh to try again.")
       }
     } catch (error) {
       console.error("Error fetching availability:", error)
@@ -246,7 +292,7 @@ export default function SchedulingPage() {
   const weekStartStr = format(weekStart, "yyyy-MM-dd")
   const goPrevWeek = () => setSelectedScheduleDate(format(subWeeks(weekStart, 1), "yyyy-MM-dd"))
   const goNextWeek = () => setSelectedScheduleDate(format(addWeeks(weekStart, 1), "yyyy-MM-dd"))
-  const goCurrentWeek = () => setSelectedScheduleDate(today)
+  const goCurrentWeek = () => setSelectedScheduleDate(getLocalDate(new Date()))
 
   // Handle slot click from schedule grid (available slots)
   const handleSlotClick = (tutorId: string, tutorName: string, date: string, hour: number) => {
@@ -266,7 +312,7 @@ export default function SchedulingPage() {
     })
   }
 
-  // Handle successful booking
+  // Handle successful booking / update: refresh every view that may show it
   const handleBookingSuccess = () => {
     // Trigger schedule grid refresh
     setScheduleRefreshKey(prev => prev + 1)
@@ -287,8 +333,14 @@ export default function SchedulingPage() {
         </div>
       </div>
 
+      {loadError && (
+        <div className="p-3 rounded-md border border-destructive/30 bg-destructive/10 text-sm text-destructive" role="alert">
+          {loadError}
+        </div>
+      )}
+
       {/* Tabs */}
-      <div className="flex gap-2 border-b">
+      <div className="flex gap-2 border-b pb-2">
         <Button
           variant={activeTab === "schedule" ? "default" : "ghost"}
           onClick={() => setActiveTab("schedule")}
@@ -325,18 +377,18 @@ export default function SchedulingPage() {
           {/* Title and week navigation - WCOnline style */}
           <div className="flex flex-wrap items-start justify-between gap-4">
             <div>
-              <h2 className="text-2xl md:text-3xl font-bold text-[#1e3a5f]">STEM Center</h2>
+              <h2 className="text-2xl md:text-3xl font-bold text-primary">STEM Center</h2>
               <p className="text-muted-foreground mt-1">{weekRangeLabel}</p>
               <div className="flex items-center gap-1 mt-2 flex-wrap">
-                <Button variant="link" className="p-0 h-auto text-blue-600 underline" onClick={goPrevWeek}>
+                <Button variant="link" className="p-0 h-auto text-primary underline-offset-4" onClick={goPrevWeek}>
                   Previous Week
                 </Button>
                 <span className="text-muted-foreground">|</span>
-                <Button variant="link" className="p-0 h-auto text-blue-600 underline" onClick={goCurrentWeek}>
+                <Button variant="link" className="p-0 h-auto text-primary underline-offset-4" onClick={goCurrentWeek}>
                   Current Week
                 </Button>
                 <span className="text-muted-foreground">|</span>
-                <Button variant="link" className="p-0 h-auto text-blue-600 underline" onClick={goNextWeek}>
+                <Button variant="link" className="p-0 h-auto text-primary underline-offset-4" onClick={goNextWeek}>
                   Next Week
                 </Button>
                 <input
@@ -344,7 +396,10 @@ export default function SchedulingPage() {
                   type="date"
                   className="sr-only"
                   value={selectedScheduleDate}
-                  onChange={(e) => setSelectedScheduleDate(e.target.value)}
+                  onChange={(e) => {
+                    // Clearing the native picker gives "", which would break the week math
+                    if (e.target.value) setSelectedScheduleDate(e.target.value)
+                  }}
                   aria-label="Pick date"
                 />
                 <Button
@@ -359,20 +414,17 @@ export default function SchedulingPage() {
                     }
                   }}
                   type="button"
+                  aria-label="Pick a date"
                 >
                   <Calendar className="h-4 w-4" />
                 </Button>
               </div>
             </div>
-            <Button variant="default" className="bg-blue-600 hover:bg-blue-700 text-white shrink-0">
-              Area Tools
-              <ChevronDown className="ml-1 h-4 w-4" />
-            </Button>
           </div>
 
-          {/* Instructions box - light grey, blue text */}
-          <Card className="border-gray-200 bg-gray-100/80 rounded-lg">
-            <CardContent className="pt-4 pb-4 text-sm text-blue-800 space-y-2">
+          {/* Instructions box */}
+          <Card className="border-brand-200 bg-brand-50 rounded-lg">
+            <CardContent className="pt-4 pb-4 text-sm text-brand-900 space-y-2">
               <p>
                 Use the &quot;Course or Focus&quot; drop-down menu to filter by tutors who will be able to work with the course you need help with!
               </p>
@@ -383,7 +435,7 @@ export default function SchedulingPage() {
                 Then, complete the appointment registration form pop-up; we encourage you to choose a 60-minute appointment by adjusting the end time, near the top.
               </p>
               <p>
-                Email stemcenter@gannon.edu for any further assistance!
+                Email stemcenter@gannon.edu for any further assistance.
               </p>
             </CardContent>
           </Card>
@@ -510,11 +562,24 @@ export default function SchedulingPage() {
                 <CardTitle>Tutor Management</CardTitle>
                 <CardDescription>View and manage tutors</CardDescription>
               </div>
-              <Button variant="outline">
-                <Plus className="mr-2 h-4 w-4" />
-                Add Tutor
-              </Button>
+              {canAddTutor && (
+                <form onSubmit={handleAddTutor} className="flex items-center gap-2">
+                  <Input
+                    value={newTutorName}
+                    onChange={(e) => setNewTutorName(e.target.value)}
+                    placeholder="New tutor name"
+                    maxLength={255}
+                    className="w-48"
+                    aria-label="New tutor name"
+                  />
+                  <Button type="submit" variant="outline" disabled={addingTutor || !newTutorName.trim()}>
+                    {addingTutor ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Plus className="mr-2 h-4 w-4" />}
+                    Add Tutor
+                  </Button>
+                </form>
+              )}
             </div>
+            {addTutorError && <p className="text-sm text-destructive mt-2">{addTutorError}</p>}
           </CardHeader>
           <CardContent>
             {loading.tutors ? (
@@ -575,7 +640,7 @@ export default function SchedulingPage() {
                           <div key={avail.availability_id} className="text-sm border rounded p-2">
                             <p className="font-medium">{getDayName(avail.day_of_week)}</p>
                             <p className="text-muted-foreground">
-                              {avail.start_time} - {avail.end_time}
+                              {formatTime12(avail.start_time)} - {formatTime12(avail.end_time)}
                             </p>
                           </div>
                         ))}

@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server"
 import { createServerClient } from "@/lib/supabase-server"
 import { requireAuth, type User } from "@/lib/auth"
 import { getAppointmentAccess, ownAppointmentsFilter } from "@/lib/appointment-access"
+import { dbError, isValidDateString, serverError } from "../_shared"
 
 /**
  * Get appointments within a date range
@@ -34,6 +35,12 @@ export async function GET(request: NextRequest) {
     if (!startDate || !endDate) {
       return NextResponse.json({ error: "start_date and end_date are required" }, { status: 400 })
     }
+    if (!isValidDateString(startDate) || !isValidDateString(endDate)) {
+      return NextResponse.json({ error: "Dates must be valid YYYY-MM-DD values" }, { status: 400 })
+    }
+    if (startDate > endDate) {
+      return NextResponse.json({ error: "start_date must be on or before end_date" }, { status: 400 })
+    }
 
     let query = supabase
       .from("appointments")
@@ -51,15 +58,15 @@ export async function GET(request: NextRequest) {
     const { data: appointments, error } = await query
 
     if (error) {
-      return NextResponse.json({ error: error.message }, { status: 500 })
+      return dbError("GET appointments-by-range", error)
     }
 
     return NextResponse.json({
       appointments: appointments || [],
       count: appointments?.length || 0
     })
-  } catch (error: any) {
-    return NextResponse.json({ error: error.message }, { status: 500 })
+  } catch (error) {
+    return serverError("GET appointments-by-range", error)
   }
 }
 

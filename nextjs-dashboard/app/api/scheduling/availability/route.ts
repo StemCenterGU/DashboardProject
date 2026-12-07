@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server"
 import { createServerClient } from "@/lib/supabase-server"
 import { requireAuth } from "@/lib/auth"
+import { dbError, serverError } from "../_shared"
 
 /**
  * Get tutor availability
@@ -39,22 +40,30 @@ export async function GET(request: NextRequest) {
       query = query.eq("tutor_id", tutorId)
     }
 
+    if (tutorId && !/^[0-9a-f-]{36}$/i.test(tutorId)) {
+      return NextResponse.json({ error: "Invalid tutor_id" }, { status: 400 })
+    }
+
     if (dayOfWeek) {
-      query = query.eq("day_of_week", parseInt(dayOfWeek))
+      const day = Number(dayOfWeek)
+      if (!Number.isInteger(day) || day < 0 || day > 6) {
+        return NextResponse.json({ error: "day_of_week must be 0-6" }, { status: 400 })
+      }
+      query = query.eq("day_of_week", day)
     }
 
     const { data: availability, error } = await query
 
     if (error) {
-      return NextResponse.json({ error: error.message }, { status: 500 })
+      return dbError("GET availability", error)
     }
 
     return NextResponse.json({
       availability: availability || [],
       count: availability?.length || 0
     })
-  } catch (error: any) {
-    return NextResponse.json({ error: error.message }, { status: 500 })
+  } catch (error) {
+    return serverError("GET availability", error)
   }
 }
 

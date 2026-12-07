@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server"
 import { createServerClient, createAdminClient } from "@/lib/supabase-server"
 import { requireAuth, type User } from "@/lib/auth"
 import { getAppointmentAccess, canViewAppointment, redactAppointment } from "@/lib/appointment-access"
+import { dbError, isValidDateString, serverError, toDateString } from "../_shared"
 
 /**
  * Get schedule grid for a specific date
@@ -29,12 +30,11 @@ export async function GET(request: NextRequest) {
     }
 
     const searchParams = request.nextUrl.searchParams
-    const date = searchParams.get("date") || new Date().toISOString().split("T")[0]
-
-    // Parse date string as YYYY-MM-DD to avoid timezone issues
-    const [year, month, day] = date.split("-").map(Number)
-    const dateObj = new Date(year, month - 1, day)
-    const dayOfWeek = dateObj.getDay() // 0 = Sunday, 1 = Monday, etc.
+    // Default to today's local date (toISOString would give tomorrow's date in the evening)
+    const date = searchParams.get("date") || toDateString(new Date())
+    if (!isValidDateString(date)) {
+      return NextResponse.json({ error: "Invalid date. Use YYYY-MM-DD" }, { status: 400 })
+    }
 
     // Fetch available slots for the specific date (from available_slots table)
     // These are the white/light grey boxes in the grid (excludes booked appointments)
@@ -45,18 +45,18 @@ export async function GET(request: NextRequest) {
       .eq("is_booked", false)
 
     if (availableSlotsError) {
-      return NextResponse.json({ error: availableSlotsError.message }, { status: 500 })
+      return dbError("GET schedule-grid: available_slots", availableSlotsError)
     }
 
     // Fetch appointments for the selected date first
     const { data: appointments, error: appointmentsError } = await supabase
       .from("appointments")
-      .select("tutor_id, tutor_name, start_time, end_time, student_name, student_email, course_name, status, is_online, is_walk_in, is_missed")
+      .select("appointment_id, tutor_id, tutor_name, start_time, end_time, student_name, student_email, course_name, status, is_online, is_walk_in, is_missed")
       .eq("appointment_date", date)
       .order("start_time")
 
     if (appointmentsError) {
-      return NextResponse.json({ error: appointmentsError.message }, { status: 500 })
+      return dbError("GET schedule-grid: appointments", appointmentsError)
     }
 
     const access = await getAppointmentAccess(user)
@@ -67,14 +67,16 @@ export async function GET(request: NextRequest) {
     const allTutorIds = new Set([...availableTutorIds, ...appointmentTutorIds])
 
     // Fetch tutors who have either available slots or appointments for this day
-    const { data: tutors, error: tutorsError } = await supabase
-      .from("tutors")
-      .select("tutor_id, tutor_name")
-      .in("tutor_id", Array.from(allTutorIds))
-      .order("tutor_name")
+    const { data: tutors, error: tutorsError } = allTutorIds.size === 0
+      ? { data: [], error: null }
+      : await supabase
+        .from("tutors")
+        .select("tutor_id, tutor_name")
+        .in("tutor_id", Array.from(allTutorIds).filter(Boolean))
+        .order("tutor_name")
 
     if (tutorsError) {
-      return NextResponse.json({ error: tutorsError.message }, { status: 500 })
+      return dbError("GET schedule-grid: tutors", tutorsError)
     }
 
     return NextResponse.json({
@@ -85,8 +87,8 @@ export async function GET(request: NextRequest) {
       ),
       availability: availableSlots || [], // Available slots (white boxes - excludes booked appointments)
     })
-  } catch (error: any) {
-    return NextResponse.json({ error: error.message }, { status: 500 })
+  } catch (error) {
+    return serverError("GET schedule-grid", error)
   }
 }
 

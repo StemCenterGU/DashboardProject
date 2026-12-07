@@ -4,9 +4,11 @@ import { format, addDays, parseISO } from "date-fns"
 import { requireAuth, type User } from "@/lib/auth"
 import { isStudent } from "@/lib/roles"
 import { getAppointmentAccess, canViewAppointment, canEditAppointment, redactAppointment } from "@/lib/appointment-access"
+import { dbError, isValidDateString, serverError } from "../_shared"
 
 const HOUR_START = 14 // 2pm
 const HOUR_END = 20 // 8pm (last slot is 8pm-9pm)
+const INACTIVE = new Set(["cancelled", "no_show", "missed"])
 
 /**
  * Get weekly schedule with tutor availability and appointments
@@ -44,10 +46,10 @@ export async function GET(request: NextRequest) {
     const instructor = searchParams.get("instructor") ?? "" // when set, filter by instructor (with "any instructors" fallback)
     let weekStart: Date
     if (weekStartParam) {
-      weekStart = parseISO(weekStartParam)
-      if (isNaN(weekStart.getTime())) {
-        return NextResponse.json({ error: "Invalid week_start" }, { status: 400 })
+      if (!isValidDateString(weekStartParam)) {
+        return NextResponse.json({ error: "Invalid week_start. Use YYYY-MM-DD" }, { status: 400 })
       }
+      weekStart = parseISO(weekStartParam)
     } else {
       weekStart = new Date()
       weekStart.setHours(0, 0, 0, 0)
@@ -98,9 +100,10 @@ export async function GET(request: NextRequest) {
           : Promise.resolve({ data: null, error: null }),
     ])
 
-    if (tutorsRes.error) return NextResponse.json({ error: tutorsRes.error.message }, { status: 500 })
-    if (availabilityRes.error) return NextResponse.json({ error: availabilityRes.error.message }, { status: 500 })
-    if (appointmentsRes.error) return NextResponse.json({ error: appointmentsRes.error.message }, { status: 500 })
+    if (tutorsRes.error) return dbError("GET schedule-week: tutors", tutorsRes.error)
+    if (availabilityRes.error) return dbError("GET schedule-week: availability", availabilityRes.error)
+    if (appointmentsRes.error) return dbError("GET schedule-week: appointments", appointmentsRes.error)
+    if (tutorCoursesRes.error) console.error("[scheduling] GET schedule-week: tutor_courses", tutorCoursesRes.error)
 
     // Base tutors list from DB (do not dedupe here; filtering relies on tutor_id)
     let tutors = tutorsRes.data || []
@@ -138,6 +141,29 @@ export async function GET(request: NextRequest) {
     const slotKey = (tutorId: string, dateStr: string, hour: number) =>
       `${tutorId}|${dateStr}|${hour}`
 
+    // Visible hours: the usual 2pm-9pm window, widened to include any availability or
+    // booking this week that falls outside it (e.g. morning sessions).
+    const hourOf = (t: unknown) => parseInt(String(t).slice(0, 2), 10)
+    const endHourOf = (t: unknown) => {
+      const [h, m] = String(t).split(':').map(Number)
+      return m > 0 ? h : h - 1 // last hour slot the range touches
+    }
+    let firstHour = HOUR_START
+    let lastHour = HOUR_END
+    const visibleTutorIds = new Set(tutors.map((t) => t.tutor_id))
+    for (const a of availability) {
+      if (!visibleTutorIds.has(a.tutor_id)) continue
+      firstHour = Math.min(firstHour, hourOf(a.start_time))
+      lastHour = Math.max(lastHour, endHourOf(a.end_time))
+    }
+    for (const apt of appointments) {
+      if (!visibleTutorIds.has(apt.tutor_id) || INACTIVE.has(String(apt.status))) continue
+      firstHour = Math.min(firstHour, hourOf(apt.start_time))
+      lastHour = Math.max(lastHour, endHourOf(apt.end_time))
+    }
+    firstHour = Math.max(6, Number.isFinite(firstHour) ? firstHour : HOUR_START)
+    lastHour = Math.min(22, Number.isFinite(lastHour) ? lastHour : HOUR_END)
+
     const slotStatus: Record<string, SlotStatus> = {}
     const slotAppointments: Record<string, SlotAppointment> = {}
 
@@ -151,7 +177,7 @@ export async function GET(request: NextRequest) {
           (a) => a.tutor_id === tutor.tutor_id && a.day_of_week === dayOfWeek
         )
 
-        for (let hour = HOUR_START; hour <= HOUR_END; hour++) {
+        for (let hour = firstHour; hour <= lastHour; hour++) {
           const key = slotKey(tutor.tutor_id, dateStr, hour)
           const slotStart = `${hour.toString().padStart(2, "0")}:00:00`
           const slotEnd = `${(hour + 1).toString().padStart(2, "0")}:00:00`
@@ -217,7 +243,7 @@ export async function GET(request: NextRequest) {
       return { date: format(d, "yyyy-MM-dd"), label: format(d, "EEE, MMM d"), dayOfWeek: d.getDay() }
     })
 
-    const hours = Array.from({ length: HOUR_END - HOUR_START + 1 }, (_, i) => HOUR_START + i)
+    const hours = Array.from({ length: lastHour - firstHour + 1 }, (_, i) => firstHour + i)
 
     let finalSlotStatus = slotStatus
     let finalSlotAppointments = slotAppointments
@@ -246,7 +272,7 @@ export async function GET(request: NextRequest) {
       slotStatus: finalSlotStatus,
       slotAppointments: finalSlotAppointments,
     })
-  } catch (error: any) {
-    return NextResponse.json({ error: error.message }, { status: 500 })
+  } catch (error) {
+    return serverError("GET schedule-week", error)
   }
 }

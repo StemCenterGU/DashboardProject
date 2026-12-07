@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server"
 import { createServerClient } from "@/lib/supabase-server"
 import { requireAuth } from "@/lib/auth"
+import { dbError, serverError } from "../_shared"
 
 /**
  * Get focus/course options for filtering
@@ -31,12 +32,12 @@ export async function GET() {
       .order("focus_label")
 
     if (res.error) {
-      return NextResponse.json({ error: res.error.message }, { status: 500 })
+      return dbError("GET focus-options", res.error)
     }
 
     return NextResponse.json({ options: res.data ?? [] })
-  } catch (error: any) {
-    return NextResponse.json({ error: error.message }, { status: 500 })
+  } catch (error) {
+    return serverError("GET focus-options", error)
   }
 }
 

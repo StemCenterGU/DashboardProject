@@ -43,11 +43,20 @@ export async function POST(request: NextRequest) {
   })
 
   try {
-    const formData = await request.formData()
-    const file = formData.get("file") as File | null
+    let formData: FormData
+    try {
+      formData = await request.formData()
+    } catch {
+      return NextResponse.json({ error: "Expected multipart/form-data" }, { status: 400 })
+    }
+    const file = formData.get("file")
 
-    if (!file) {
+    if (!file || typeof file === "string") {
       return NextResponse.json({ error: "No file provided" }, { status: 400 })
+    }
+
+    if (file.size === 0) {
+      return NextResponse.json({ error: "The file is empty" }, { status: 400 })
     }
 
     if (file.size > MAX_FILE_SIZE) {
@@ -96,11 +105,13 @@ export async function POST(request: NextRequest) {
       })
 
     if (uploadError) {
-      return NextResponse.json({ error: uploadError.message }, { status: 500 })
+      console.error("[scheduling] upload:", uploadError)
+      return NextResponse.json({ error: "File upload failed. Please try again." }, { status: 500 })
     }
 
     return NextResponse.json({ path: storagePath, bucket: BUCKET_NAME })
-  } catch (err: any) {
-    return NextResponse.json({ error: err.message || "Upload failed" }, { status: 500 })
+  } catch (err) {
+    console.error("[scheduling] upload:", err)
+    return NextResponse.json({ error: "Upload failed" }, { status: 500 })
   }
 }

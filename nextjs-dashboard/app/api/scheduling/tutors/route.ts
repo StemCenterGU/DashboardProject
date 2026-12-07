@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server"
 import { createServerClient } from "@/lib/supabase-server"
-import { requireFullAccess, requireAuth } from "@/lib/auth"
+import { requireFullAccess, requireAuth, authErrorStatus } from "@/lib/auth"
+import { dbError, serverError } from "../_shared"
 
 /**
  * Create a new tutor
@@ -13,8 +14,8 @@ export async function POST(request: NextRequest) {
     await requireFullAccess()
   } catch (error) {
     return NextResponse.json(
-      { error: "Unauthorized - admin or project manager role required" },
-      { status: 401 }
+      { error: "Admin or project manager role required" },
+      { status: authErrorStatus(error) }
     )
   }
 
@@ -24,10 +25,15 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: "Database connection failed" }, { status: 500 })
     }
 
-    const body = await request.json()
-    const { tutor_name } = body as { tutor_name: string }
+    let body: { tutor_name?: unknown }
+    try {
+      body = await request.json()
+    } catch {
+      return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 })
+    }
+    const tutor_name = body?.tutor_name
 
-    if (!tutor_name || typeof tutor_name !== "string" || !tutor_name.trim()) {
+    if (!tutor_name || typeof tutor_name !== "string" || !tutor_name.trim() || tutor_name.trim().length > 255) {
       return NextResponse.json({ error: "Missing or invalid tutor_name" }, { status: 400 })
     }
 
@@ -41,12 +47,12 @@ export async function POST(request: NextRequest) {
       if (error.code === "23505") {
         return NextResponse.json({ error: "A tutor with this name already exists" }, { status: 409 })
       }
-      return NextResponse.json({ error: error.message }, { status: 500 })
+      return dbError("POST tutors", error)
     }
 
     return NextResponse.json({ tutor: data, created: true })
-  } catch (error: any) {
-    return NextResponse.json({ error: error.message }, { status: 500 })
+  } catch (error) {
+    return serverError("tutors", error)
   }
 }
 
@@ -78,15 +84,15 @@ export async function GET(request: NextRequest) {
       .order("tutor_name")
 
     if (error) {
-      return NextResponse.json({ error: error.message }, { status: 500 })
+      return dbError("GET tutors", error)
     }
 
     return NextResponse.json({
       tutors: tutors || [],
       count: tutors?.length || 0
     })
-  } catch (error: any) {
-    return NextResponse.json({ error: error.message }, { status: 500 })
+  } catch (error) {
+    return serverError("tutors", error)
   }
 }
 

@@ -1,13 +1,17 @@
 "use client"
 
-import { useSearchParams, useRouter } from "next/navigation"
+import { Suspense } from "react"
+import Link from "next/link"
+import { useRouter } from "next/navigation"
 import { Button } from "@/components/ui/button"
-import { ArrowLeft } from "lucide-react"
+import { ArrowLeft, Repeat } from "lucide-react"
 
-export default function RepeatAppointmentPage() {
-  const searchParams = useSearchParams()
+/**
+ * Repeating an appointment now happens inside the appointment dialog
+ * (Appointment Tools > Repeat Appointment). This page stays as a pointer for old links.
+ */
+function RepeatAppointmentContent() {
   const router = useRouter()
-  const appointmentId = searchParams.get("appointmentId")
 
   return (
     <div className="container mx-auto py-10">
@@ -20,19 +24,26 @@ export default function RepeatAppointmentPage() {
         Back
       </Button>
 
-      <div className="flex flex-col items-center justify-center min-h-[400px] border rounded-lg bg-gray-50">
-        <h1 className="text-3xl font-bold text-gray-700 mb-4">
-          Repeat Appointment
-        </h1>
-        {appointmentId && (
-          <p className="text-gray-500 text-lg mb-2">
-            Based on Appointment ID: {appointmentId}
-          </p>
-        )}
-        <p className="text-gray-400">
-          This feature is coming soon.
+      <div className="flex flex-col items-center justify-center gap-3 min-h-[320px] border rounded-lg bg-muted/40 p-6 text-center">
+        <Repeat className="h-8 w-8 text-primary" />
+        <h1 className="text-2xl font-bold">Repeat Appointment</h1>
+        <p className="text-muted-foreground max-w-md">
+          Open the appointment from the schedule grid, then choose
+          <span className="font-medium text-foreground"> Appointment Tools &gt; Repeat Appointment </span>
+          to create a repeating series.
         </p>
+        <Button asChild>
+          <Link href="/scheduling">Go to Schedule</Link>
+        </Button>
       </div>
     </div>
+  )
+}
+
+export default function RepeatAppointmentPage() {
+  return (
+    <Suspense fallback={null}>
+      <RepeatAppointmentContent />
+    </Suspense>
   )
 }

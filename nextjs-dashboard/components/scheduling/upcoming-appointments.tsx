@@ -43,12 +43,12 @@ export function UpcomingAppointments({
                 <div className="flex items-center justify-between">
                     <div>
                         <CardTitle className="flex items-center gap-2">
-                            <Calendar className="h-5 w-5 text-blue-500" />
+                            <Calendar className="h-5 w-5 text-primary" />
                             Upcoming Appointments
                         </CardTitle>
                         <p className="text-sm text-muted-foreground mt-1">Future scheduled sessions</p>
                     </div>
-                    <span className="text-sm font-medium bg-blue-100 text-blue-800 px-2 py-1 rounded">
+                    <span className="text-sm font-medium bg-brand-100 text-brand-800 px-2 py-1 rounded">
                         {totalCount} total
                     </span>
                 </div>

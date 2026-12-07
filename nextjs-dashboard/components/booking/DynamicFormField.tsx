@@ -67,7 +67,7 @@ export function DynamicFormField({
                 </div>
               ))}
             </div>
-            <div className="text-xs text-gray-500 mt-2">
+            <div className="text-xs text-muted-foreground mt-2">
               1 = Strongly Disagree, 5 = Strongly Agree
             </div>
           </RadioGroup>
@@ -149,7 +149,7 @@ export function DynamicFormField({
     <div className="space-y-2">
       <Label htmlFor={questionId}>
         {questionText}
-        {isRequired && <span className="text-red-500 ml-1">*</span>}
+        {isRequired && <span className="text-destructive ml-1">*</span>}
       </Label>
       {renderField()}
     </div>

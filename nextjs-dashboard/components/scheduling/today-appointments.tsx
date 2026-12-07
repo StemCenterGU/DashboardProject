@@ -33,13 +33,13 @@ export function TodayAppointments({
                 <div className="flex items-center justify-between">
                     <div>
                         <CardTitle className="flex items-center gap-2">
-                            <Clock className="h-5 w-5 text-orange-500" />
-                            Today's Appointments
+                            <Clock className="h-5 w-5 text-primary" />
+                            Today&apos;s Appointments
                         </CardTitle>
                         <p className="text-sm text-muted-foreground mt-1">{date}</p>
                     </div>
-                    <span className="text-sm font-medium bg-orange-100 text-orange-800 px-2 py-1 rounded">
-                        {appointments.length} scheduled
+                    <span className="text-sm font-medium bg-brand-100 text-brand-800 px-2 py-1 rounded">
+                        {appointments.filter((a) => a.status !== "cancelled").length} active
                     </span>
                 </div>
             </CardHeader>

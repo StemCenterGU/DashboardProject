@@ -104,7 +104,10 @@ export function WeekScheduleGrid({
     let cancelled = false
     setLoading(true)
     fetch(`${apiPath}?week_start=${startStr}`)
-      .then((res) => res.json())
+      .then((res) => {
+        if (!res.ok) throw new Error(`Failed to load schedule (${res.status})`)
+        return res.json()
+      })
       .then((json) => {
         if (!cancelled) setData(json)
       })
@@ -152,27 +155,27 @@ export function WeekScheduleGrid({
             <table className="w-full border-collapse min-w-[800px]">
               <thead>
                 <tr>
-                  <th className="border border-gray-300 bg-blue-700 text-white p-3 text-left font-semibold sticky left-0 z-10 shadow-md min-w-[140px]">
+                  <th className="border border-border bg-primary text-primary-foreground p-3 text-left font-semibold sticky left-0 z-10 shadow-md min-w-[140px]">
                     Tutor
                   </th>
                   {days.map((day) => (
                     <th
                       key={day.date}
-                      className="border border-gray-300 bg-blue-700 text-white p-3 text-center font-semibold whitespace-nowrap"
+                      className="border border-border bg-primary text-primary-foreground p-3 text-center font-semibold whitespace-nowrap"
                     >
                       {formatDateHeader(day.date)}
                     </th>
                   ))}
                 </tr>
                 <tr>
-                  <th className="border border-gray-300 bg-blue-700 text-white p-1 sticky left-0 z-10 shadow-md" />
+                  <th className="border border-border bg-primary text-primary-foreground p-1 sticky left-0 z-10 shadow-md" />
                   {days.map((day) => (
-                    <th key={day.date} className="border border-gray-300 bg-blue-700 text-white p-1">
+                    <th key={day.date} className="border border-border bg-primary text-primary-foreground p-1">
                       <div className="flex flex-col gap-0.5">
                         {hours.map((hour) => (
                           <div
                             key={hour}
-                            className="text-[10px] text-blue-100 h-6 flex items-center justify-center"
+                            className="text-[10px] text-primary-foreground/80 h-6 flex items-center justify-center"
                           >
                             {formatTimeLabel(hour)}
                           </div>
@@ -185,14 +188,11 @@ export function WeekScheduleGrid({
               <tbody>
                 {filteredTutors.map((tutor) => (
                   <tr key={tutor.tutor_id}>
-                    <td className="border border-gray-300 bg-gray-50 p-3 font-medium sticky left-0 z-10 shadow-md">
-                      <div className="flex items-center gap-2">
-                        <span className="text-gray-500 text-sm">✎</span>
-                        <span>{tutor.tutor_name}</span>
-                      </div>
+                    <td className="border border-border bg-muted p-3 font-medium sticky left-0 z-10">
+                      {tutor.tutor_name}
                     </td>
                     {days.map((day) => (
-                      <td key={day.date} className="p-0 border border-gray-300 align-top">
+                      <td key={day.date} className="p-0 border border-border align-top">
                         <div className="flex flex-col">
                           {hours.map((hour) => {
                             const key = slotKey(tutor.tutor_id, day.date, hour)
@@ -200,13 +200,13 @@ export function WeekScheduleGrid({
                             const isAvailable = status === "available"
                             const isBooked = status === "booked"
                             let cellClass =
-                              "h-6 w-full min-w-[28px] border-b border-gray-300 transition-colors "
+                              "h-6 w-full min-w-[28px] border-b border-border transition-colors "
                             if (isBooked) {
-                              cellClass += "bg-orange-500 hover:bg-orange-600 cursor-pointer"
+                              cellClass += "bg-stone-300 cursor-not-allowed"
                             } else if (isAvailable) {
-                              cellClass += "bg-gray-200 hover:bg-gray-300 cursor-pointer"
+                              cellClass += "bg-white"
                             } else {
-                              cellClass += "bg-gray-600 cursor-not-allowed"
+                              cellClass += "bg-stone-100 cursor-not-allowed"
                             }
                             return (
                               <div
@@ -246,7 +246,7 @@ export function WeekScheduleGrid({
       {/* Title and week nav - WCOnline style */}
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
-          <h2 className="text-2xl md:text-3xl font-bold text-[#1e3a5f]">
+          <h2 className="text-2xl md:text-3xl font-bold text-primary">
             {title}
           </h2>
           <p className="text-muted-foreground mt-1">
@@ -273,9 +273,9 @@ export function WeekScheduleGrid({
         )}
       </div>
 
-      {/* Instructions - blue text box like WCOnline */}
-      <Card className="border-blue-200 bg-blue-50/50">
-        <CardContent className="pt-4 pb-4 text-sm text-blue-800 space-y-1">
+      {/* Instructions box */}
+      <Card className="border-brand-200 bg-brand-50">
+        <CardContent className="pt-4 pb-4 text-sm text-brand-900 space-y-1">
           <p>
             Use the <strong>&quot;Course or Focus&quot;</strong> drop-down to filter by tutors who can help with the course you need.
           </p>

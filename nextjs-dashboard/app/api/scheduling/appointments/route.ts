@@ -4,8 +4,53 @@ import { randomUUID } from "crypto"
 import { requireAuth, type User } from "@/lib/auth"
 import { hasPermission, isStudent } from "@/lib/roles"
 import { getAppointmentAccess, canEditAppointment, ownAppointmentsFilter } from "@/lib/appointment-access"
-import { createAppointmentSchema, updateAppointmentSchema, validateBody, appointmentQuerySchema, parseSearchParams } from "@/lib/validation"
-import { RecurrencePattern } from "@/types"
+import { createAppointmentSchema, updateAppointmentSchema, validateBody, appointmentQuerySchema, parseSearchParams, recurrencePatternSchema } from "@/lib/validation"
+import {
+  INACTIVE_STATUSES,
+  dbError,
+  isInPast,
+  isValidDateString,
+  isValidTimeString,
+  normalizeTime,
+  parseDateString,
+  serverError,
+  timeToMinutes,
+  toDateString,
+} from "../_shared"
+
+/** Most appointments one recurring booking may create */
+const MAX_RECURRING_OCCURRENCES = 52
+
+type DbClient = NonNullable<ReturnType<typeof createAdminClient>>
+
+/**
+ * Find active appointments that overlap [start, end) on any of the given dates,
+ * either for the same tutor or (when given) the same student.
+ * Reads with the admin client so other people's bookings are visible.
+ */
+async function findConflicts(
+  db: DbClient,
+  opts: { tutorId: string; studentEmail?: string | null; dates: string[]; start: string; end: string; excludeId?: string }
+): Promise<{ conflicts: { appointment_id: string; appointment_date: string; tutor_id: string | null }[]; error: unknown }> {
+  const ownerFilter = [`tutor_id.eq.${opts.tutorId}`]
+  if (opts.studentEmail) {
+    ownerFilter.push(`student_email.ilike."${opts.studentEmail.replace(/["\\,()]/g, "")}"`)
+  }
+  let query = db
+    .from("appointments")
+    .select("appointment_id, appointment_date, tutor_id")
+    .in("appointment_date", opts.dates)
+    .not("status", "in", `(${INACTIVE_STATUSES.join(",")})`)
+    .lt("start_time", opts.end)
+    .gt("end_time", opts.start)
+    .or(ownerFilter.join(","))
+    .limit(50)
+  if (opts.excludeId) {
+    query = query.neq("appointment_id", opts.excludeId)
+  }
+  const { data, error } = await query
+  return { conflicts: data ?? [], error }
+}
 
 /**
  * Create a new appointment
@@ -13,6 +58,7 @@ import { RecurrencePattern } from "@/types"
  * Requires: Authentication
  * - Students book only for themselves (name/email come from their account)
  * - Staff without EDIT_ALL_APPOINTMENTS book only with themselves as the tutor
+ * - Rejects past times, invalid dates and slots that overlap an existing booking
  */
 export async function POST(request: NextRequest) {
   let currentUser: User
@@ -32,7 +78,12 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: "Database connection failed" }, { status: 500 })
     }
 
-    const body = await request.json()
+    let body: unknown
+    try {
+      body = await request.json()
+    } catch {
+      return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 })
+    }
 
     // Validate request body
     const validation = validateBody(body, createAppointmentSchema)
@@ -69,6 +120,13 @@ export async function POST(request: NextRequest) {
       recurrence_end_date,
     } = validation.data
 
+    if (!isValidDateString(appointment_date) || (recurrence_end_date && !isValidDateString(recurrence_end_date))) {
+      return NextResponse.json({ error: "Invalid date" }, { status: 400 })
+    }
+    if (!isValidTimeString(start_time) || !isValidTimeString(end_time)) {
+      return NextResponse.json({ error: "Invalid time" }, { status: 400 })
+    }
+
     const access = await getAppointmentAccess(currentUser)
 
     if (isStudent(currentUser.role)) {
@@ -89,172 +147,194 @@ export async function POST(request: NextRequest) {
     }
 
     // Validate restricted fields
-    if (is_no_show && !hasPermission(currentUser.role, "MARK_NO_SHOW")) {
+    if ((is_no_show || is_missed || status === "no_show" || status === "missed") && !hasPermission(currentUser.role, "MARK_NO_SHOW")) {
       return NextResponse.json(
         { error: "You do not have permission to mark appointments as no-show" },
         { status: 403 }
       )
     }
 
-    // Prevent booking appointments in the past
-    const today = new Date()
-    today.setHours(0, 0, 0, 0)
-    const appointmentDate = new Date(appointment_date + "T00:00:00")
-
-    if (appointmentDate < today) {
+    // Prevent booking appointments in the past (date, or earlier time today)
+    if (isInPast(appointment_date, start_time)) {
       return NextResponse.json(
-        { error: "Cannot book appointments for past dates" },
+        { error: "Cannot book appointments in the past" },
         { status: 400 }
       )
     }
 
-    // If booking for today, check if the time is in the past
-    if (appointmentDate.getTime() === today.getTime()) {
-      const now = new Date()
-      const [startHours, startMinutes] = start_time.split(":").map(Number)
-      const appointmentDateTime = new Date()
-      appointmentDateTime.setHours(startHours, startMinutes || 0, 0, 0)
+    const db = createAdminClient() ?? supabase
 
-      if (appointmentDateTime < now) {
+    // The tutor must exist
+    const { data: tutorRow, error: tutorError } = await db
+      .from("tutors")
+      .select("tutor_id, tutor_name")
+      .eq("tutor_id", tutor_id)
+      .maybeSingle()
+    if (tutorError) return dbError("POST appointments: tutor lookup", tutorError)
+    if (!tutorRow) {
+      return NextResponse.json({ error: "Tutor not found" }, { status: 404 })
+    }
+
+    // Students may only book inside the tutor's posted availability (the grid only
+    // offers those slots; this stops direct API calls from booking any time).
+    if (isStudent(currentUser.role)) {
+      const { data: avail, error: availError } = await db
+        .from("tutor_availability")
+        .select("start_time, end_time")
+        .eq("tutor_id", tutor_id)
+        .eq("day_of_week", parseDateString(appointment_date).getDay())
+        .eq("is_available", true)
+      if (availError) return dbError("POST appointments: availability lookup", availError)
+      // Merge back-to-back slots, then require [start, end) to be fully covered
+      const want = [timeToMinutes(normalizeTime(start_time)), timeToMinutes(normalizeTime(end_time))]
+      const ranges = (avail ?? [])
+        .map((a) => [timeToMinutes(String(a.start_time).slice(0, 5)), timeToMinutes(String(a.end_time).slice(0, 5))])
+        .sort((a, b) => a[0] - b[0])
+      let coveredUntil = want[0]
+      for (const [s, e] of ranges) {
+        if (s <= coveredUntil && e > coveredUntil) coveredUntil = e
+      }
+      if (coveredUntil < want[1]) {
         return NextResponse.json(
-          { error: "Cannot book appointments for past times" },
+          { error: "This tutor isn't available at that time. Please pick an open slot." },
           { status: 400 }
         )
       }
     }
 
-    // Generate appointments (single or recurring)
-    const appointmentsToCreate: any[] = []
-    const parent_appointment_id = `replica-${randomUUID()}`
-
-    if (recurrence_pattern && recurrence_end_date) {
-      // Parse recurrence pattern
-      const pattern: RecurrencePattern = JSON.parse(recurrence_pattern)
-      const startDate = new Date(appointment_date + "T00:00:00")
-      const endDate = new Date(recurrence_end_date + "T00:00:00")
-
-      if (pattern.frequency === "daily") {
-        // Create daily appointments
-        for (let d = new Date(startDate); d <= endDate; d.setDate(d.getDate() + 1)) {
-          const dateStr = d.toISOString().split("T")[0]
-          appointmentsToCreate.push({
-            appointment_id: `replica-${randomUUID()}`,
-            tutor_id,
-            tutor_name: tutor_name || null,
-            student_name,
-            student_email: student_email || null,
-            course_id: course_id || null,
-            course_name: course_name || null,
-            course_code: course_code || null,
-            appointment_date: dateStr,
-            start_time: start_time.length === 5 ? `${start_time}:00` : start_time,
-            end_time: end_time.length === 5 ? `${end_time}:00` : end_time,
-            status,
-            source: "replica",
-            is_online,
-            is_walk_in,
-            is_missed,
-            is_placeholder,
-            is_no_show,
-            notify_client,
-            notes: notes || null,
-            attachment_path: dateStr === appointment_date ? (attachment_path || null) : null, // Only first appointment gets attachment
-            is_repeating: true,
-            recurrence_pattern,
-            recurrence_end_date,
-            parent_appointment_id,
-          })
-        }
-      } else if (pattern.frequency === "weekly" && pattern.daysOfWeek) {
-        // Create weekly appointments on selected days
-        for (let d = new Date(startDate); d <= endDate; d.setDate(d.getDate() + 1)) {
-          const dayOfWeek = d.getDay()
-          if (pattern.daysOfWeek.includes(dayOfWeek)) {
-            const dateStr = d.toISOString().split("T")[0]
-            appointmentsToCreate.push({
-              appointment_id: `replica-${randomUUID()}`,
-              tutor_id,
-              tutor_name: tutor_name || null,
-              student_name,
-              student_email: student_email || null,
-              course_id: course_id || null,
-              course_name: course_name || null,
-              course_code: course_code || null,
-              appointment_date: dateStr,
-              start_time: start_time.length === 5 ? `${start_time}:00` : start_time,
-              end_time: end_time.length === 5 ? `${end_time}:00` : end_time,
-              status,
-              source: "replica",
-              is_online,
-              is_walk_in,
-              is_missed,
-              is_placeholder,
-              is_no_show,
-              notify_client,
-              notes: notes || null,
-              attachment_path: dateStr === appointment_date ? (attachment_path || null) : null, // Only first appointment gets attachment
-              is_repeating: true,
-              recurrence_pattern,
-              recurrence_end_date,
-              parent_appointment_id,
-            })
-          }
-        }
+    // Work out every date to book (single or recurring)
+    const dates: string[] = []
+    let isRecurring = false
+    if (recurrence_pattern) {
+      let pattern
+      try {
+        const parsed = recurrencePatternSchema.safeParse(JSON.parse(recurrence_pattern))
+        pattern = parsed.success ? parsed.data : null
+      } catch {
+        pattern = null
       }
+      if (!pattern || !recurrence_end_date) {
+        return NextResponse.json({ error: "Invalid recurrence pattern" }, { status: 400 })
+      }
+      if (pattern.frequency === "weekly" && (!pattern.daysOfWeek || pattern.daysOfWeek.length === 0)) {
+        return NextResponse.json({ error: "Select at least one day of the week to repeat on" }, { status: 400 })
+      }
+      const interval = pattern.interval ?? 1
+      const startDate = parseDateString(appointment_date)
+      const endDate = parseDateString(recurrence_end_date)
+      // Date arithmetic with setDate() keeps local midnight across DST changes
+      for (let d = new Date(startDate), i = 0; d <= endDate; d.setDate(d.getDate() + 1), i++) {
+        const include =
+          pattern.frequency === "daily"
+            ? i % interval === 0
+            : pattern.daysOfWeek!.includes(d.getDay()) && Math.floor(i / 7) % interval === 0
+        if (include) dates.push(toDateString(d))
+        if (dates.length > MAX_RECURRING_OCCURRENCES) break
+      }
+      if (dates.length === 0) {
+        return NextResponse.json({ error: "The repeat options don't produce any dates" }, { status: 400 })
+      }
+      if (dates.length > MAX_RECURRING_OCCURRENCES) {
+        return NextResponse.json(
+          { error: `Too many occurrences. A repeating booking can create at most ${MAX_RECURRING_OCCURRENCES} appointments.` },
+          { status: 400 }
+        )
+      }
+      isRecurring = true
     } else {
-      // Single appointment
-      appointmentsToCreate.push({
-        appointment_id: parent_appointment_id,
-        tutor_id,
-        tutor_name: tutor_name || null,
-        student_name,
-        student_email: student_email || null,
-        course_id: course_id || null,
-        course_name: course_name || null,
-        course_code: course_code || null,
-        appointment_date,
-        start_time: start_time.length === 5 ? `${start_time}:00` : start_time,
-        end_time: end_time.length === 5 ? `${end_time}:00` : end_time,
-        status,
-        source: "replica",
-        is_online,
-        is_walk_in,
-        is_missed,
-        is_placeholder,
-        is_no_show,
-        notify_client,
-        notes: notes || null,
-        attachment_path: attachment_path || null,
-        is_repeating: false,
-      })
+      dates.push(appointment_date)
     }
 
+    const start = normalizeTime(start_time)
+    const end = normalizeTime(end_time)
+
+    // Prevent double booking the tutor, or the student, at an overlapping time.
+    // Placeholders and walk-ins are staff tools and may intentionally overlap.
+    if (!is_placeholder && !is_walk_in) {
+      const { conflicts, error: conflictError } = await findConflicts(db, {
+        tutorId: tutor_id,
+        studentEmail: student_email,
+        dates,
+        start,
+        end,
+      })
+      if (conflictError) return dbError("POST appointments: conflict check", conflictError)
+      if (conflicts.length > 0) {
+        const tutorClash = conflicts.some((c) => c.tutor_id === tutor_id)
+        const conflictDates = Array.from(new Set(conflicts.map((c) => c.appointment_date))).sort()
+        return NextResponse.json(
+          {
+            error: tutorClash
+              ? `This time is already booked for ${tutorRow.tutor_name || "this tutor"}${isRecurring ? ` on ${conflictDates.slice(0, 5).join(", ")}${conflictDates.length > 5 ? "..." : ""}` : ""}. Please choose another slot.`
+              : `${isStudent(currentUser.role) ? "You already have" : "This student already has"} an appointment at this time${isRecurring ? ` on ${conflictDates.slice(0, 5).join(", ")}` : ""}.`,
+            conflicts: conflictDates,
+          },
+          { status: 409 }
+        )
+      }
+    }
+
+    const parent_appointment_id = `replica-${randomUUID()}`
+    const appointmentsToCreate = dates.map((dateStr) => ({
+      appointment_id: isRecurring ? `replica-${randomUUID()}` : parent_appointment_id,
+      tutor_id,
+      tutor_name: tutorRow.tutor_name || tutor_name || null,
+      student_name,
+      student_email: student_email || null,
+      course_id: course_id || null,
+      course_name: course_name || null,
+      course_code: course_code || null,
+      appointment_date: dateStr,
+      start_time: start,
+      end_time: end,
+      status,
+      source: "replica",
+      is_online,
+      is_walk_in,
+      is_missed,
+      is_placeholder,
+      is_no_show,
+      notify_client,
+      notes: notes || null,
+      // Only the first appointment of a series gets the attachment
+      attachment_path: dateStr === dates[0] ? (attachment_path || null) : null,
+      is_repeating: isRecurring,
+      ...(isRecurring ? { recurrence_pattern, recurrence_end_date, parent_appointment_id } : {}),
+    }))
+
     // Insert all appointments
-    const { data, error } = await supabase
+    const { error } = await supabase
       .from("appointments")
       .insert(appointmentsToCreate)
       .select("appointment_id")
 
     if (error) {
-      return NextResponse.json({ error: error.message }, { status: 500 })
+      return dbError("POST appointments: insert", error)
     }
 
-    // Send email notification if requested
+    // Send email notification if requested (forward the caller's session so
+    // the notifications route can authorize the request)
     if (notify_client && student_email) {
       try {
-        await fetch(`${process.env.NEXT_PUBLIC_APP_URL || 'http://localhost:3001'}/api/notifications/send-email`, {
+        const res = await fetch(`${request.nextUrl.origin}/api/notifications/send-email`, {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: {
+            "Content-Type": "application/json",
+            cookie: request.headers.get("cookie") ?? "",
+          },
           body: JSON.stringify({
             to: student_email,
             student_name,
-            tutor_name: tutor_name || "Your Tutor",
+            tutor_name: tutorRow.tutor_name || tutor_name || "Your Tutor",
             appointment_date,
             start_time,
             end_time,
             is_online,
           }),
         })
+        if (!res.ok) {
+          console.error("Email notification failed with status", res.status)
+        }
       } catch (emailError) {
         console.error("Email notification failed:", emailError)
         // Don't fail the appointment creation if email fails
@@ -265,10 +345,10 @@ export async function POST(request: NextRequest) {
       appointment_id: parent_appointment_id,
       created: true,
       count: appointmentsToCreate.length,
-      recurring: recurrence_pattern ? true : false,
+      recurring: isRecurring,
     })
-  } catch (error: any) {
-    return NextResponse.json({ error: error.message }, { status: 500 })
+  } catch (error) {
+    return serverError("POST appointments", error)
   }
 }
 
@@ -347,7 +427,7 @@ export async function GET(request: NextRequest) {
     const [dataResult, countResult] = await Promise.all([query, countQuery])
 
     if (dataResult.error) {
-      return NextResponse.json({ error: dataResult.error.message }, { status: 500 })
+      return dbError("GET appointments", dataResult.error)
     }
 
     const totalCount = countResult.count || 0
@@ -361,8 +441,8 @@ export async function GET(request: NextRequest) {
       limit,
       totalPages
     })
-  } catch (error: any) {
-    return NextResponse.json({ error: error.message }, { status: 500 })
+  } catch (error) {
+    return serverError("GET appointments", error)
   }
 }
 
@@ -389,7 +469,12 @@ export async function PATCH(request: NextRequest) {
       return NextResponse.json({ error: "Database connection failed" }, { status: 500 })
     }
 
-    const body = await request.json()
+    let body: unknown
+    try {
+      body = await request.json()
+    } catch {
+      return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 })
+    }
 
     const validation = validateBody(body, updateAppointmentSchema)
     if (!validation.success) {
@@ -403,15 +488,67 @@ export async function PATCH(request: NextRequest) {
 
     // Ownership check (admin client so the lookup isn't hidden by RLS)
     const lookupClient = createAdminClient() ?? supabase
-    const { data: existing } = await lookupClient
+    const { data: existing, error: lookupError } = await lookupClient
       .from("appointments")
-      .select("appointment_id, tutor_id, student_email")
+      .select("appointment_id, tutor_id, student_email, appointment_date, start_time, end_time, status, is_placeholder, is_walk_in")
       .eq("appointment_id", appointment_id)
-      .single()
+      .maybeSingle()
+
+    if (lookupError) {
+      return dbError("PATCH appointments: lookup", lookupError)
+    }
 
     const access = await getAppointmentAccess(currentUser)
     if (!existing || !canEditAppointment(access, existing)) {
       return NextResponse.json({ error: "Appointment not found" }, { status: 404 })
+    }
+
+    if (updateFields.appointment_date !== undefined && !isValidDateString(updateFields.appointment_date)) {
+      return NextResponse.json({ error: "Invalid date" }, { status: 400 })
+    }
+    if (
+      (updateFields.start_time !== undefined && !isValidTimeString(updateFields.start_time)) ||
+      (updateFields.end_time !== undefined && !isValidTimeString(updateFields.end_time))
+    ) {
+      return NextResponse.json({ error: "Invalid time" }, { status: 400 })
+    }
+
+    // Resulting date/time after this update (fields not sent keep their current value)
+    const newDate: string = updateFields.appointment_date ?? existing.appointment_date
+    const newStart = normalizeTime(updateFields.start_time ?? String(existing.start_time).slice(0, 8))
+    const newEnd = normalizeTime(updateFields.end_time ?? String(existing.end_time).slice(0, 8))
+    const timeChanged =
+      (updateFields.appointment_date !== undefined && updateFields.appointment_date !== existing.appointment_date) ||
+      (updateFields.start_time !== undefined && normalizeTime(updateFields.start_time) !== String(existing.start_time).slice(0, 8)) ||
+      (updateFields.end_time !== undefined && normalizeTime(updateFields.end_time) !== String(existing.end_time).slice(0, 8))
+
+    if (timeChanged) {
+      if (timeToMinutes(newEnd) <= timeToMinutes(newStart)) {
+        return NextResponse.json({ error: "End time must be after start time" }, { status: 400 })
+      }
+      if (isInPast(newDate, newStart)) {
+        return NextResponse.json({ error: "Cannot move an appointment into the past" }, { status: 400 })
+      }
+    }
+
+    // Re-activating or moving an appointment must not double book the tutor
+    const willBeActive = !(INACTIVE_STATUSES as readonly string[]).includes(updateFields.status ?? existing.status)
+    const wasActive = !(INACTIVE_STATUSES as readonly string[]).includes(existing.status)
+    if (willBeActive && (timeChanged || !wasActive) && existing.tutor_id && !existing.is_placeholder && !existing.is_walk_in) {
+      const { conflicts, error: conflictError } = await findConflicts(lookupClient as DbClient, {
+        tutorId: existing.tutor_id,
+        dates: [newDate],
+        start: newStart,
+        end: newEnd,
+        excludeId: appointment_id,
+      })
+      if (conflictError) return dbError("PATCH appointments: conflict check", conflictError)
+      if (conflicts.length > 0) {
+        return NextResponse.json(
+          { error: "That time overlaps another appointment for this tutor" },
+          { status: 409 }
+        )
+      }
     }
 
     if (isStudent(currentUser.role)) {
@@ -421,6 +558,12 @@ export async function PATCH(request: NextRequest) {
         return NextResponse.json(
           { error: "Students can only cancel their appointment or update notes" },
           { status: 403 }
+        )
+      }
+      if (updateFields.status === "cancelled" && isInPast(existing.appointment_date, String(existing.start_time).slice(0, 5))) {
+        return NextResponse.json(
+          { error: "Appointments that have already started can't be cancelled" },
+          { status: 400 }
         )
       }
     }
@@ -470,7 +613,7 @@ export async function PATCH(request: NextRequest) {
       if (updateFields.status === 'no_show' || updateFields.status === 'missed') {
         updateData.is_missed = true
         updateData.is_no_show = true
-      } else if (updateFields.status === 'booked') {
+      } else if (['booked', 'scheduled', 'confirmed', 'completed'].includes(updateFields.status)) {
         // Restore appointment from no-show/missed status
         updateData.is_missed = false
         updateData.is_no_show = false
@@ -494,7 +637,7 @@ export async function PATCH(request: NextRequest) {
       .single()
 
     if (error) {
-      return NextResponse.json({ error: error.message }, { status: 500 })
+      return dbError("PATCH appointments: update", error)
     }
 
     if (!data) {
@@ -506,7 +649,7 @@ export async function PATCH(request: NextRequest) {
       status: data.status,
       updated: true 
     })
-  } catch (error: any) {
-    return NextResponse.json({ error: error.message }, { status: 500 })
+  } catch (error) {
+    return serverError("PATCH appointments", error)
   }
 }

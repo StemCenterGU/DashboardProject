@@ -20,7 +20,24 @@ import {
 } from "@/components/ui/dropdown-menu"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
-import { Loader2, ChevronDown, AlertCircle, XCircle, Send, Paperclip, X, Calendar, Printer, User, Repeat, FilePlus, FileText, FileEdit } from "lucide-react"
+import { Loader2, ChevronDown, AlertCircle, XCircle, Send, Paperclip, X, Calendar, Printer, Repeat, FilePlus, FileText, FileEdit, RotateCcw } from "lucide-react"
+import { RecurringAppointmentDialog } from "@/components/recurring-appointment-dialog"
+import type { RecurrencePattern } from "@/types"
+
+/** Escape text before writing it into the print window's HTML */
+function escapeHtml(value: string | null | undefined): string {
+  return String(value ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;")
+}
+
+/** Local YYYY-MM-DD for a Date */
+function toDateString(d: Date): string {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`
+}
 
 interface FocusOption {
   focus_id: string
@@ -64,6 +81,8 @@ interface ParsedNotes {
   courseCorrect: string
   classmates: string
   notes: string
+  /** "Attachment: path" lines, kept so re-saving doesn't drop them */
+  attachments: string[]
 }
 
 function parseNotesField(rawNotes: string): ParsedNotes {
@@ -74,10 +93,20 @@ function parseNotesField(rawNotes: string): ParsedNotes {
     courseCorrect: "",
     classmates: "",
     notes: "",
+    attachments: [],
   }
 
+  const extraLines: string[] = []
+  let inNotes = false
   const lines = rawNotes.split("\n")
   for (const line of lines) {
+    const isKnownField = /^(Course Instructor|Purpose|Course Focus|Course Correction|Classmates|Notes|Attachment):/.test(line)
+    if (inNotes && !isKnownField) {
+      // Continuation of a multi-line "Notes:" entry
+      result.notes += `\n${line}`
+      continue
+    }
+    inNotes = false
     if (line.startsWith("Course Instructor:")) {
       result.courseInstructor = line.replace("Course Instructor:", "").trim()
       if (result.courseInstructor === "N/A") result.courseInstructor = ""
@@ -92,8 +121,20 @@ function parseNotesField(rawNotes: string): ParsedNotes {
       result.classmates = line.replace("Classmates:", "").trim()
     } else if (line.startsWith("Notes:")) {
       result.notes = line.replace("Notes:", "").trim()
+      inNotes = true
+    } else if (line.startsWith("Attachment:")) {
+      const path = line.replace("Attachment:", "").trim()
+      if (path) result.attachments.push(path)
+    } else if (line.trim()) {
+      // Free-form notes (e.g. imported appointments) that don't follow the form layout
+      extraLines.push(line)
     }
   }
+
+  if (extraLines.length > 0) {
+    result.notes = [extraLines.join("\n"), result.notes].filter(Boolean).join("\n")
+  }
+  result.notes = result.notes.trim()
 
   return result
 }
@@ -137,6 +178,8 @@ export function AppointmentDetailDialog({
   const [selectedFile, setSelectedFile] = useState<File | null>(null)
   const [uploadError, setUploadError] = useState<string | null>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
+  const [showRepeatDialog, setShowRepeatDialog] = useState(false)
+  const [notice, setNotice] = useState<string | null>(null)
 
   // Parsed data for view mode
   const [parsedData, setParsedData] = useState<ParsedNotes | null>(null)
@@ -187,6 +230,7 @@ export function AppointmentDetailDialog({
       setShowCancelConfirm(false)
       setSelectedFile(null)
       setUploadError(null)
+      setNotice(null)
     }
   }, [appointment, open])
 
@@ -219,41 +263,64 @@ export function AppointmentDetailDialog({
     return `${displayHours}:${String(minutes || 0).padStart(2, "0")} ${period}`
   }
 
+  /** Upload the selected file (if any) and return its storage path */
+  const uploadSelectedFile = async (): Promise<string | undefined> => {
+    if (!selectedFile) return undefined
+    const fd = new FormData()
+    fd.append("file", selectedFile)
+    const uploadRes = await fetch("/api/scheduling/appointments/upload", {
+      method: "POST",
+      body: fd,
+    })
+    const uploadData = await uploadRes.json().catch(() => ({}))
+    if (!uploadRes.ok) {
+      throw new Error(uploadData.error || "Failed to upload file")
+    }
+    return uploadData.path as string
+  }
+
+  /** Rebuild the notes field in the same layout the booking form writes */
+  const buildNotes = (fields: {
+    courseInstructor: string
+    purposesList: string
+    courseFocus: string
+    courseCorrect: string
+    classmates: string
+    notes: string
+    attachments: string[]
+  }) => [
+    `Course Instructor: ${fields.courseInstructor || "N/A"}`,
+    `Purpose: ${fields.purposesList || "N/A"}`,
+    fields.courseFocus ? `Course Focus: ${fields.courseFocus}` : "",
+    fields.courseCorrect ? `Course Correction: ${fields.courseCorrect}` : "",
+    fields.classmates ? `Classmates: ${fields.classmates}` : "",
+    fields.notes ? `Notes: ${fields.notes}` : "",
+    ...fields.attachments.map((a) => `Attachment: ${a}`),
+  ].filter(Boolean).join("\n").slice(0, 2000)
+
   const handleSave = async () => {
+    if (loading) return
     setLoading(true)
     setError(null)
 
     try {
       // Upload file first (if one was selected)
-      let attachmentPath: string | undefined
-      if (selectedFile) {
-        const fd = new FormData()
-        fd.append("file", selectedFile)
-        const uploadRes = await fetch("/api/scheduling/appointments/upload", {
-          method: "POST",
-          body: fd,
-        })
-        const uploadData = await uploadRes.json()
-        if (!uploadRes.ok) {
-          throw new Error(uploadData.error || "Failed to upload file")
-        }
-        attachmentPath = uploadData.path
-      }
+      const attachmentPath = await uploadSelectedFile()
 
       const purposesList = Object.entries(purposes)
-        .filter(([_, checked]) => checked)
-        .map(([key, _]) => key)
+        .filter(([, checked]) => checked)
+        .map(([key]) => key)
         .join(", ")
 
-      const combinedNotes = [
-        `Course Instructor: ${courseInstructor || "N/A"}`,
-        `Purpose: ${purposesList || "N/A"}`,
-        courseFocus ? `Course Focus: ${courseFocus}` : "",
-        courseCorrect ? `Course Correction: ${courseCorrect}` : "",
-        classmates ? `Classmates: ${classmates}` : "",
-        notes ? `Notes: ${notes}` : "",
-        attachmentPath ? `Attachment: ${attachmentPath}` : "",
-      ].filter(Boolean).join("\n")
+      const combinedNotes = buildNotes({
+        courseInstructor,
+        purposesList,
+        courseFocus,
+        courseCorrect,
+        classmates,
+        notes,
+        attachments: [...(parsedData?.attachments ?? []), ...(attachmentPath ? [attachmentPath] : [])],
+      })
 
       const response = await fetch("/api/scheduling/appointments", {
         method: "PATCH",
@@ -270,7 +337,7 @@ export function AppointmentDetailDialog({
       })
 
       if (!response.ok) {
-        const data = await response.json()
+        const data = await response.json().catch(() => ({}))
         throw new Error(data.error || "Failed to update appointment")
       }
 
@@ -283,7 +350,107 @@ export function AppointmentDetailDialog({
     }
   }
 
+  /** View mode "Attach Files": upload and append the file to the appointment's notes */
+  const handleAttachOnly = async () => {
+    if (loading || !selectedFile) return
+    setLoading(true)
+    setError(null)
+    try {
+      const attachmentPath = await uploadSelectedFile()
+      const base = appointment.notes ? appointment.notes.trim() : ""
+      const combined = [base, attachmentPath ? `Attachment: ${attachmentPath}` : ""].filter(Boolean).join("\n")
+      if (combined.length > 2000) {
+        throw new Error("Notes are too long to add another attachment")
+      }
+      const response = await fetch("/api/scheduling/appointments", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ appointment_id: appointment.appointment_id, notes: combined }),
+      })
+      if (!response.ok) {
+        const data = await response.json().catch(() => ({}))
+        throw new Error(data.error || "Failed to attach file")
+      }
+      setSelectedFile(null)
+      if (fileInputRef.current) fileInputRef.current.value = ""
+      onUpdate?.()
+      onOpenChange(false)
+    } catch (err: any) {
+      setError(err.message || "Failed to attach file")
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  /** Create a repeating series copying this appointment (staff only; the API re-checks) */
+  const handleRepeat = async (pattern: RecurrencePattern, endDate: string, seriesStart: string) => {
+    setLoading(true)
+    setError(null)
+    setNotice(null)
+    try {
+      const response = await fetch("/api/scheduling/appointments", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          tutor_id: appointment.tutor_id,
+          tutor_name: displayTutorName,
+          student_name: appointment.student_name,
+          student_email: appointment.student_email || undefined,
+          course_name: appointment.course_name || undefined,
+          course_code: appointment.course_code || undefined,
+          appointment_date: seriesStart,
+          start_time: appointment.start_time.slice(0, 5),
+          end_time: appointment.end_time.slice(0, 5),
+          status: "scheduled",
+          is_online: !!appointment.is_online,
+          notes: appointment.notes || undefined,
+          recurrence_pattern: JSON.stringify(pattern),
+          recurrence_end_date: endDate,
+        }),
+      })
+      const data = await response.json().catch(() => ({}))
+      if (!response.ok) {
+        throw new Error(data.error || "Failed to create repeating appointments")
+      }
+      setNotice(`Created ${data.count ?? ""} repeating appointment${data.count === 1 ? "" : "s"}.`)
+      onUpdate?.()
+    } catch (err: any) {
+      setError(err.message || "Failed to create repeating appointments")
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  /** Download an .ics file for this appointment */
+  const handleAddToCalendar = () => {
+    const stamp = (d: string, t: string) => `${d.replace(/-/g, "")}T${t.replace(/:/g, "").slice(0, 4)}00`
+    const icsEscape = (v: string) => v.replace(/\\/g, "\\\\").replace(/[,;]/g, (m) => `\\${m}`).replace(/\n/g, "\\n")
+    const ics = [
+      "BEGIN:VCALENDAR",
+      "VERSION:2.0",
+      "PRODID:-//Gannon STEM Center//Scheduling//EN",
+      "BEGIN:VEVENT",
+      `UID:${appointment.appointment_id}@stem-center`,
+      `DTSTAMP:${new Date().toISOString().replace(/[-:]/g, "").split(".")[0]}Z`,
+      `DTSTART:${stamp(date, startTime)}`,
+      `DTEND:${stamp(date, endTime)}`,
+      `SUMMARY:${icsEscape(`STEM Center tutoring with ${displayTutorName}`)}`,
+      `LOCATION:${appointment.is_online ? "Online" : "STEM Center"}`,
+      "END:VEVENT",
+      "END:VCALENDAR",
+    ].join("\r\n")
+    const url = URL.createObjectURL(new Blob([ics], { type: "text/calendar;charset=utf-8" }))
+    const link = document.createElement("a")
+    link.href = url
+    link.download = `appointment-${date}.ics`
+    document.body.appendChild(link)
+    link.click()
+    link.remove()
+    URL.revokeObjectURL(url)
+  }
+
   const handleStatusUpdate = async (newStatus: string) => {
+    if (loading) return
     setLoading(true)
     setError(null)
 
@@ -298,7 +465,7 @@ export function AppointmentDetailDialog({
       })
 
       if (!response.ok) {
-        const data = await response.json()
+        const data = await response.json().catch(() => ({}))
         throw new Error(data.error || "Failed to update status")
       }
 
@@ -332,24 +499,24 @@ export function AppointmentDetailDialog({
     const printWindow = window.open('', '_blank')
     if (!printWindow) return
 
-    const purposesList = parsedData?.purposes?.join("; ") || "N/A"
+    const purposesList = escapeHtml(parsedData?.purposes?.join("; ") || "N/A")
     
     printWindow.document.write(`
       <!DOCTYPE html>
       <html>
         <head>
-          <title>Appointment - ${appointment.student_name}</title>
+          <title>Appointment - ${escapeHtml(appointment.student_name)}</title>
           <style>
             body { font-family: Arial, sans-serif; padding: 20px; max-width: 800px; margin: 0 auto; }
-            .header { background: #eff6ff; border: 1px solid #bfdbfe; border-radius: 8px; padding: 16px; margin-bottom: 20px; }
-            .header h1 { color: #1e3a8a; margin: 0 0 8px 0; font-size: 18px; }
-            .header p { color: #1e40af; margin: 4px 0; }
-            .title { color: #1d4ed8; font-size: 20px; margin: 20px 0 16px 0; }
+            .header { background: #fbf4f5; border: 1px solid #ebc9cf; border-radius: 8px; padding: 16px; margin-bottom: 20px; }
+            .header h1 { color: #4a1d28; margin: 0 0 8px 0; font-size: 18px; }
+            .header p { color: #5c2230; margin: 4px 0; }
+            .title { color: #722a39; font-size: 20px; margin: 20px 0 16px 0; }
             .field { margin-bottom: 16px; }
             .field-label { font-weight: 600; color: #1f2937; margin-bottom: 4px; }
             .field-value { color: #4b5563; }
             .status-cancelled { background: #fef2f2; border: 1px solid #fecaca; padding: 12px; border-radius: 4px; color: #dc2626; }
-            .status-noshow { background: #fefce8; border: 1px solid #fde68a; padding: 12px; border-radius: 4px; color: #ca8a04; }
+            .status-noshow { background: #fef2f2; border: 1px solid #fecaca; padding: 12px; border-radius: 4px; color: #b91c1c; }
             @media print { body { print-color-adjust: exact; -webkit-print-color-adjust: exact; } }
           </style>
         </head>
@@ -358,9 +525,9 @@ export function AppointmentDetailDialog({
           <p style="color: #6b7280; font-size: 14px;">Printed on ${new Date().toLocaleString()}</p>
           
           <div class="header">
-            <h1>${appointment.student_name}</h1>
+            <h1>${escapeHtml(appointment.student_name)}</h1>
             <p><strong>${formatDate(date)}</strong> | ${formatTime(startTime)} to ${formatTime(endTime)}</p>
-            <p>${displayTutorName} | STEM Center</p>
+            <p>${escapeHtml(displayTutorName)} | STEM Center</p>
           </div>
 
           ${isAppointmentCancelled ? '<div class="status-cancelled"><strong>This appointment has been cancelled.</strong></div>' : ''}
@@ -371,7 +538,7 @@ export function AppointmentDetailDialog({
           ${parsedData?.courseInstructor ? `
             <div class="field">
               <p class="field-label">Course instructor</p>
-              <p class="field-value">${parsedData.courseInstructor}</p>
+              <p class="field-value">${escapeHtml(parsedData.courseInstructor)}</p>
             </div>
           ` : ''}
 
@@ -395,28 +562,28 @@ export function AppointmentDetailDialog({
           ${parsedData?.notes ? `
             <div class="field">
               <p class="field-label">Brief notes/comments</p>
-              <p class="field-value">${parsedData.notes}</p>
+              <p class="field-value" style="white-space: pre-wrap">${escapeHtml(parsedData.notes)}</p>
             </div>
           ` : ''}
 
           ${parsedData?.courseCorrect ? `
             <div class="field">
               <p class="field-label">Is the course listing correct?</p>
-              <p class="field-value">${parsedData.courseCorrect}</p>
+              <p class="field-value">${escapeHtml(parsedData.courseCorrect)}</p>
             </div>
           ` : ''}
 
           ${parsedData?.courseFocus ? `
             <div class="field">
               <p class="field-label">Course or Focus</p>
-              <p class="field-value">${parsedData.courseFocus}</p>
+              <p class="field-value">${escapeHtml(parsedData.courseFocus)}</p>
             </div>
           ` : ''}
 
           ${parsedData?.classmates ? `
             <div class="field">
               <p class="field-label">Classmates</p>
-              <p class="field-value">${parsedData.classmates}</p>
+              <p class="field-value">${escapeHtml(parsedData.classmates)}</p>
             </div>
           ` : ''}
         </body>
@@ -456,6 +623,15 @@ export function AppointmentDetailDialog({
     setError(null)
   }
 
+  // A repeat series starts the day after this appointment (or today, if that's already past)
+  const repeatStartDate = (() => {
+    const d = new Date(date + "T00:00:00")
+    d.setDate(d.getDate() + 1)
+    const today = new Date()
+    today.setHours(0, 0, 0, 0)
+    return toDateString(d < today ? today : d)
+  })()
+
   // What this user may do (defaults to allowed when the API doesn't say)
   const canEdit = appointment.can_edit !== false
   const canUseStaffTools = canEdit && appointment.can_use_staff_tools !== false
@@ -467,53 +643,49 @@ export function AppointmentDetailDialog({
         <DialogContent className="max-w-3xl max-h-[90vh] overflow-y-auto" data-print-content>
           <DialogHeader>
             <div className="flex items-center justify-between">
-              <DialogTitle className="text-2xl text-gray-800">Existing Appointment</DialogTitle>
+              <DialogTitle className="text-2xl">Existing Appointment</DialogTitle>
               {!isAppointmentCancelled && canUseStaffTools && (
                 <DropdownMenu>
                   <DropdownMenuTrigger asChild>
-                    <Button variant="default" size="sm" disabled={loading} className="bg-blue-600 hover:bg-blue-700">
+                    <Button variant="default" size="sm" disabled={loading}>
                       Appointment Tools
                       <ChevronDown className="ml-1 h-4 w-4" />
                     </Button>
                   </DropdownMenuTrigger>
                   <DropdownMenuContent align="end">
                     {!isAppointmentNoShow ? (
-                      <DropdownMenuItem onClick={handleMarkNoShow}>
+                      <DropdownMenuItem onClick={handleMarkNoShow} disabled={loading}>
                         <AlertCircle className="mr-2 h-4 w-4" />
                         Mark as a No-Show
                       </DropdownMenuItem>
                     ) : (
                       <DropdownMenuItem
                         onClick={() => handleStatusUpdate("booked")}
-                        className="text-green-600 focus:text-green-700"
+                        disabled={loading}
                       >
-                        <AlertCircle className="mr-2 h-4 w-4" />
+                        <RotateCcw className="mr-2 h-4 w-4" />
                         Restore Appointment
                       </DropdownMenuItem>
                     )}
-                    <DropdownMenuItem onClick={() => router.push(`/clients/${appointment.appointment_id}`)}>
-                      <User className="mr-2 h-4 w-4" />
-                      Manage Client Account
-                    </DropdownMenuItem>
                     {appointment.student_email && (
                       <DropdownMenuItem onClick={handleEmailClient}>
                         <Send className="mr-2 h-4 w-4" />
                         Email Client
                       </DropdownMenuItem>
                     )}
-                    <DropdownMenuItem onClick={() => router.push(`/scheduling/repeat?appointmentId=${appointment.appointment_id}`)}>
+                    <DropdownMenuItem onClick={() => setShowRepeatDialog(true)} disabled={loading}>
                       <Repeat className="mr-2 h-4 w-4" />
                       Repeat Appointment
                     </DropdownMenuItem>
                     <DropdownMenuSeparator />
-                    <DropdownMenuLabel className="text-blue-700 font-semibold">
-                      CLIENT REPORT FORMS
+                    <DropdownMenuLabel className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                      Client Report Forms
                     </DropdownMenuLabel>
-                    <DropdownMenuItem onClick={() => router.push(`/scheduling/reports/new?appointmentId=${appointment.appointment_id}`)}>
+                    <DropdownMenuItem onClick={() => router.push(`/reports/new?appointment_id=${encodeURIComponent(appointment.appointment_id)}`)}>
                       <FilePlus className="mr-2 h-4 w-4" />
                       Add New Report
                     </DropdownMenuItem>
-                    <DropdownMenuItem onClick={() => router.push(`/scheduling/reports?appointmentId=${appointment.appointment_id}`)}>
+                    <DropdownMenuItem onClick={() => router.push("/reports")}>
                       <FileText className="mr-2 h-4 w-4" />
                       View Existing Reports
                     </DropdownMenuItem>
@@ -532,8 +704,14 @@ export function AppointmentDetailDialog({
           </DialogHeader>
 
           {error && (
-            <div className="p-4 bg-red-50 border border-red-200 rounded-md">
-              <p className="text-sm text-red-600">{error}</p>
+            <div className="p-4 bg-destructive/10 border border-destructive/30 rounded-md">
+              <p className="text-sm text-destructive">{error}</p>
+            </div>
+          )}
+
+          {notice && (
+            <div className="p-3 bg-brand-50 border border-brand-200 rounded-md">
+              <p className="text-sm text-brand-800">{notice}</p>
             </div>
           )}
 
@@ -564,17 +742,17 @@ export function AppointmentDetailDialog({
             </div>
           )}
 
-          {/* Blue header banner */}
-          <div className="bg-blue-50 border border-blue-200 rounded-lg p-4">
-            <div className="flex items-start justify-between">
+          {/* Header banner */}
+          <div className="bg-brand-50 border border-brand-200 rounded-lg p-4">
+            <div className="flex flex-wrap items-start justify-between gap-3">
               <div>
-                <p className="text-lg font-bold text-blue-900">{appointment.student_name}</p>
-                <p className="text-blue-800">
+                <p className="text-lg font-bold text-brand-900">{appointment.student_name}</p>
+                <p className="text-brand-800">
                   <span className="font-semibold">{formatDate(date)}</span> | {formatTime(startTime)} to {formatTime(endTime)}
                 </p>
-                <p className="text-blue-700">{displayTutorName} | STEM Center</p>
+                <p className="text-brand-700">{displayTutorName} | STEM Center</p>
               </div>
-              <Button variant="outline" size="sm" className="text-blue-700 border-blue-300">
+              <Button variant="outline" size="sm" onClick={handleAddToCalendar} disabled={isAppointmentCancelled}>
                 <Calendar className="mr-1 h-4 w-4" />
                 Add to Calendar (.ics)
               </Button>
@@ -583,92 +761,102 @@ export function AppointmentDetailDialog({
 
           {/* Appointment Details - Read Only */}
           <div className="space-y-4">
-            <h3 className="text-xl font-semibold text-blue-700">Appointment Details</h3>
+            <h3 className="text-xl font-semibold text-primary">Appointment Details</h3>
 
             {parsedData?.courseInstructor && (
               <div>
-                <p className="font-semibold text-gray-800">Course instructor</p>
-                <p className="text-gray-600">{parsedData.courseInstructor}</p>
+                <p className="font-semibold text-foreground">Course instructor</p>
+                <p className="text-muted-foreground">{parsedData.courseInstructor}</p>
               </div>
             )}
 
             <div>
-              <p className="font-semibold text-gray-800">Academic Integrity</p>
-              <p className="text-gray-600 text-sm">
+              <p className="font-semibold text-foreground">Academic Integrity</p>
+              <p className="text-muted-foreground text-sm">
                 I affirm that I am not attempting to directly or indirectly get help with an online exam (or similar assessment) after it has been opened and its content is visible to me or others.
               </p>
             </div>
 
             <div>
-              <p className="font-semibold text-gray-800">Confidentiality</p>
-              <p className="text-gray-600 text-sm">
+              <p className="font-semibold text-foreground">Confidentiality</p>
+              <p className="text-muted-foreground text-sm">
                 I understand that the academic material I go over with the tutor may be shared with my course instructor in order to help maintain academic integrity. Appointments cannot be strictly confidential at this time.
               </p>
             </div>
 
             {parsedData?.purposes && parsedData.purposes.length > 0 && (
               <div>
-                <p className="font-semibold text-gray-800">Purpose(s) of appointment</p>
-                <p className="text-gray-600">{parsedData.purposes.join("; ")}</p>
+                <p className="font-semibold text-foreground">Purpose(s) of appointment</p>
+                <p className="text-muted-foreground">{parsedData.purposes.join("; ")}</p>
               </div>
             )}
 
             {parsedData?.notes && (
               <div>
-                <p className="font-semibold text-gray-800">Brief notes/comments, such as the topic(s) you would like to work on or anything else you would like us to know about your appointment</p>
-                <p className="text-gray-600">{parsedData.notes}</p>
+                <p className="font-semibold text-foreground">Brief notes/comments, such as the topic(s) you would like to work on or anything else you would like us to know about your appointment</p>
+                <p className="text-muted-foreground whitespace-pre-wrap">{parsedData.notes}</p>
               </div>
             )}
 
             {parsedData?.courseCorrect && (
               <div>
-                <p className="font-semibold text-gray-800">Is the course listed below EXACTLY the course you want to get help with?</p>
-                <p className="text-gray-600">{parsedData.courseCorrect}</p>
+                <p className="font-semibold text-foreground">Is the course listed below EXACTLY the course you want to get help with?</p>
+                <p className="text-muted-foreground">{parsedData.courseCorrect}</p>
               </div>
             )}
 
             {parsedData?.courseFocus && (
               <div>
-                <p className="font-semibold text-gray-800">Course or Focus:</p>
-                <p className="text-gray-600">{parsedData.courseFocus}</p>
+                <p className="font-semibold text-foreground">Course or Focus:</p>
+                <p className="text-muted-foreground">{parsedData.courseFocus}</p>
               </div>
             )}
 
             {parsedData?.classmates && (
               <div>
-                <p className="font-semibold text-gray-800">Classmates</p>
-                <p className="text-gray-600">{parsedData.classmates}</p>
+                <p className="font-semibold text-foreground">Classmates</p>
+                <p className="text-muted-foreground">{parsedData.classmates}</p>
               </div>
             )}
 
             {appointment.is_online !== null && (
               <div>
-                <p className="font-semibold text-gray-800">Meeting Type</p>
-                <p className="text-gray-600">{appointment.is_online ? "Online" : "Face-to-Face"}</p>
+                <p className="font-semibold text-foreground">Meeting Type</p>
+                <p className="text-muted-foreground">{appointment.is_online ? "Online" : "Face-to-Face"}</p>
               </div>
             )}
 
             {isAppointmentCancelled && (
-              <div className="bg-red-50 border border-red-200 rounded p-3">
-                <p className="text-red-600 font-semibold">This appointment has been cancelled.</p>
+              <div className="bg-stone-100 border border-stone-200 rounded p-3">
+                <p className="text-stone-600 font-semibold">This appointment has been cancelled.</p>
               </div>
             )}
 
             {isAppointmentNoShow && (
-              <div className="bg-yellow-50 border border-yellow-200 rounded p-3">
-                <p className="text-yellow-700 font-semibold">This appointment was marked as No-Show.</p>
+              <div className="bg-destructive/10 border border-destructive/30 rounded p-3">
+                <p className="text-destructive font-semibold">This appointment was marked as No-Show.</p>
               </div>
             )}
 
             {/* File Attachment Section */}
             {!isAppointmentCancelled && (
               <div className="border rounded-lg p-4">
-                <h4 className="font-semibold text-gray-700 mb-2">Attached Files</h4>
+                <h4 className="font-semibold text-foreground mb-2">Attached Files</h4>
+                {(parsedData?.attachments.length ?? 0) > 0 && (
+                  <ul className="mb-2 space-y-1">
+                    {parsedData!.attachments.map((a) => (
+                      <li key={a} className="flex items-center gap-2 text-sm text-muted-foreground">
+                        <Paperclip className="h-3.5 w-3.5 shrink-0" />
+                        <span className="truncate">{a.split("/").pop()?.replace(/^\d+-/, "")}</span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
                 {selectedFile ? (
-                  <div className="flex items-center gap-2 p-2 border rounded bg-blue-50">
-                    <Paperclip className="h-4 w-4 text-blue-600 shrink-0" />
+                  <div className="flex items-center gap-2 p-2 border rounded bg-brand-50">
+                    <Paperclip className="h-4 w-4 text-primary shrink-0" />
                     <span className="text-sm truncate flex-1">{selectedFile.name}</span>
-                    <span className="text-xs text-gray-500 shrink-0">
+                    <span className="text-xs text-muted-foreground shrink-0">
                       {(selectedFile.size / 1024).toFixed(0)} KB
                     </span>
                     <button
@@ -678,17 +866,21 @@ export function AppointmentDetailDialog({
                         setUploadError(null)
                         if (fileInputRef.current) fileInputRef.current.value = ""
                       }}
-                      className="text-gray-400 hover:text-red-500"
+                      className="text-muted-foreground hover:text-destructive"
                       aria-label="Remove file"
                     >
                       <X className="h-4 w-4" />
                     </button>
+                    <Button size="sm" onClick={handleAttachOnly} disabled={loading}>
+                      {loading && <Loader2 className="mr-1 h-4 w-4 animate-spin" />}
+                      Save attachment
+                    </Button>
                   </div>
-                ) : (
-                  <p className="text-sm text-gray-500">No files attached.</p>
-                )}
+                ) : (parsedData?.attachments.length ?? 0) === 0 ? (
+                  <p className="text-sm text-muted-foreground">No files attached.</p>
+                ) : null}
                 {uploadError && (
-                  <p className="text-sm text-red-600 mt-1">{uploadError}</p>
+                  <p className="text-sm text-destructive mt-1">{uploadError}</p>
                 )}
               </div>
             )}
@@ -719,8 +911,7 @@ export function AppointmentDetailDialog({
                 <Button
                   variant="outline"
                   size="sm"
-                  className="bg-green-600 text-white hover:bg-green-700 border-green-600"
-                  onClick={() => router.push(`/reports/new?appointment_id=${appointment.appointment_id}`)}
+                  onClick={() => router.push(`/reports/new?appointment_id=${encodeURIComponent(appointment.appointment_id)}`)}
                   disabled={isAppointmentCancelled}
                 >
                   <FileEdit className="mr-1 h-4 w-4" />
@@ -729,19 +920,16 @@ export function AppointmentDetailDialog({
                 <Button
                   variant="outline"
                   size="sm"
-                  className="bg-cyan-500 text-white hover:bg-cyan-600 border-cyan-500"
-                  disabled={isAppointmentCancelled}
+                  disabled={isAppointmentCancelled || loading}
                   onClick={() => fileInputRef.current?.click()}
                 >
                   <Paperclip className="mr-1 h-4 w-4" />
                   Attach Files
                 </Button>
                 <Button
-                  variant="outline"
                   size="sm"
-                  className="bg-blue-600 text-white hover:bg-blue-700 border-blue-600"
                   onClick={() => setIsEditing(true)}
-                  disabled={isAppointmentCancelled}
+                  disabled={isAppointmentCancelled || loading}
                 >
                   Edit Appointment
                 </Button>
@@ -749,9 +937,8 @@ export function AppointmentDetailDialog({
             )}
             {canEdit && (
               <Button
-                variant="outline"
+                variant="destructive"
                 size="sm"
-                className="bg-red-500 text-white hover:bg-red-600 border-red-500"
                 onClick={() => setShowCancelConfirm(true)}
                 disabled={isAppointmentCancelled || loading}
               >
@@ -761,22 +948,29 @@ export function AppointmentDetailDialog({
             <Button
               variant="outline"
               size="sm"
-              className="bg-gray-500 text-white hover:bg-gray-600 border-gray-500"
               onClick={handlePrint}
             >
               <Printer className="mr-1 h-4 w-4" />
               Print
             </Button>
             <Button
-              variant="outline"
+              variant="secondary"
               size="sm"
-              className="bg-gray-700 text-white hover:bg-gray-800 border-gray-700"
               onClick={() => onOpenChange(false)}
             >
               Close
             </Button>
           </DialogFooter>
         </DialogContent>
+
+        {canUseStaffTools && (
+          <RecurringAppointmentDialog
+            open={showRepeatDialog}
+            onOpenChange={setShowRepeatDialog}
+            startDate={repeatStartDate}
+            onApply={(pattern, endDate) => handleRepeat(pattern, endDate, repeatStartDate)}
+          />
+        )}
       </Dialog>
     )
   }
@@ -786,12 +980,12 @@ export function AppointmentDetailDialog({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-w-3xl max-h-[90vh] overflow-y-auto" data-print-content>
         <DialogHeader>
-          <DialogTitle className="text-2xl text-blue-700">Edit Appointment</DialogTitle>
+          <DialogTitle className="text-2xl text-primary">Edit Appointment</DialogTitle>
         </DialogHeader>
 
         {error && (
-          <div className="p-4 bg-red-50 border border-red-200 rounded-md">
-            <p className="text-sm text-red-600">{error}</p>
+          <div className="p-4 bg-destructive/10 border border-destructive/30 rounded-md">
+            <p className="text-sm text-destructive">{error}</p>
           </div>
         )}
 
@@ -800,7 +994,6 @@ export function AppointmentDetailDialog({
           <div className="border rounded-lg p-4">
             <div className="flex items-center gap-2 mb-3">
               <Label className="text-base font-semibold">Client</Label>
-              <span className="text-gray-400">?</span>
             </div>
             <div className="space-y-2">
               <Input
@@ -808,14 +1001,14 @@ export function AppointmentDetailDialog({
                 onChange={(e) => setStudentName(e.target.value)}
                 placeholder="Your Name (name@gannon.edu)"
                 required
-                className="bg-gray-50"
+                className="bg-muted/50"
               />
               <Input
                 type="email"
                 value={studentEmail}
                 onChange={(e) => setStudentEmail(e.target.value)}
                 placeholder="your.email@gannon.edu"
-                className="bg-gray-50"
+                className="bg-muted/50"
               />
             </div>
           </div>
@@ -831,30 +1024,36 @@ export function AppointmentDetailDialog({
                     onChange={(e) => setEndTime(e.target.value)}
                     className="inline-block border rounded px-2 py-1 ml-1"
                   >
-                    {[...Array(4)].map((_, i) => {
+                    {(() => {
                       const [h, m] = startTime.split(":").map(Number)
-                      const endH = h + i + 1
-                      if (endH > 21) return null
-                      const endTimeStr = `${String(endH).padStart(2, "0")}:${String(m || 0).padStart(2, "0")}`
-                      return (
-                        <option key={i} value={endTimeStr}>
-                          {formatTime(endTimeStr)}
+                      const options: string[] = []
+                      for (let i = 1; i <= 4; i++) {
+                        const endH = h + i
+                        // Last slot ends at 9:00 pm
+                        if (endH > 21 || (endH === 21 && (m || 0) > 0)) break
+                        options.push(`${String(endH).padStart(2, "0")}:${String(m || 0).padStart(2, "0")}`)
+                      }
+                      // Keep the saved end time selectable even if it isn't on the hour grid
+                      if (endTime && !options.includes(endTime)) options.unshift(endTime)
+                      return options.map((t) => (
+                        <option key={t} value={t}>
+                          {formatTime(t)}
                         </option>
-                      )
-                    }).filter(Boolean)}
+                      ))
+                    })()}
                   </select>
                 </p>
-                <p className="text-sm text-gray-600">{displayTutorName} | STEM Center</p>
+                <p className="text-sm text-muted-foreground">{displayTutorName} | STEM Center</p>
               </div>
             </div>
-            <div className="p-3 bg-blue-50 border-2 border-blue-600 rounded">
-              <p className="font-semibold">APPOINTMENT LIMITS: <span className="font-normal">Appointments must be 1 hour in length.</span></p>
+            <div className="p-3 bg-brand-50 border border-brand-200 rounded text-sm">
+              <p className="font-semibold text-brand-900">Appointment limits: <span className="font-normal">We encourage 1-hour appointments.</span></p>
             </div>
           </div>
 
           {/* Meet Online Section */}
           <div className="border rounded-lg p-4">
-            <h3 className="text-xl font-semibold text-blue-700 mb-3">Meet Online?</h3>
+            <h3 className="text-xl font-semibold text-primary mb-3">Meet Online?</h3>
             <div className="space-y-2">
               <label className="flex items-start gap-2 cursor-pointer">
                 <input
@@ -876,7 +1075,7 @@ export function AppointmentDetailDialog({
                 />
                 <div>
                   <span>Yes. Schedule <strong>Online</strong> appointment.</span>
-                  <p className="text-sm text-gray-600 ml-6 mt-1">
+                  <p className="text-sm text-muted-foreground ml-6 mt-1">
                     If you choose an online appointment, log back in to this website approximately five to ten minutes before the start of your appointment. Then, open this appointment and click &quot;Start or Join Online Consultation.&quot;
                   </p>
                 </div>
@@ -886,16 +1085,16 @@ export function AppointmentDetailDialog({
 
           {/* Appointment Details */}
           <div className="border rounded-lg p-4">
-            <h3 className="text-xl font-semibold text-blue-700 mb-2">Appointment Details</h3>
+            <h3 className="text-xl font-semibold text-primary mb-2">Appointment Details</h3>
             <p className="text-sm mb-4">
-              Questions marked with a <span className="text-red-500">*</span> are required.
+              Questions marked with a <span className="text-destructive">*</span> are required.
             </p>
 
             <div className="space-y-4">
               {/* Course Instructor */}
               <div>
                 <Label htmlFor="instructor">
-                  Course instructor <span className="text-red-500">*</span>
+                  Course instructor <span className="text-destructive">*</span>
                 </Label>
                 <Input
                   id="instructor"
@@ -908,7 +1107,7 @@ export function AppointmentDetailDialog({
               {/* Academic Integrity */}
               <div>
                 <Label className="font-semibold">
-                  Academic Integrity <span className="text-red-500">*</span> <span className="font-normal">(check all that apply)</span>
+                  Academic Integrity <span className="text-destructive">*</span> <span className="font-normal">(check all that apply)</span>
                 </Label>
                 <label className="flex items-start gap-2 mt-2 cursor-pointer">
                   <input
@@ -926,7 +1125,7 @@ export function AppointmentDetailDialog({
               {/* Confidentiality */}
               <div>
                 <Label className="font-semibold">
-                  Confidentiality <span className="text-red-500">*</span> <span className="font-normal">(check all that apply)</span>
+                  Confidentiality <span className="text-destructive">*</span> <span className="font-normal">(check all that apply)</span>
                 </Label>
                 <label className="flex items-start gap-2 mt-2 cursor-pointer">
                   <input
@@ -944,7 +1143,7 @@ export function AppointmentDetailDialog({
               {/* Purpose */}
               <div>
                 <Label className="font-semibold">
-                  Purpose(s) of appointment <span className="text-red-500">*</span> <span className="font-normal">(check all that apply)</span>
+                  Purpose(s) of appointment <span className="text-destructive">*</span> <span className="font-normal">(check all that apply)</span>
                 </Label>
                 <div className="space-y-2 mt-2">
                   <label className="flex items-center gap-2 cursor-pointer">
@@ -1049,14 +1248,14 @@ export function AppointmentDetailDialog({
               <div>
                 <Label className="font-semibold">
                   Attach a file to share with your tutor{" "}
-                  <span className="font-normal text-gray-500">(optional — PDF, Word, Excel, images, up to 10 MB)</span>
+                  <span className="font-normal text-muted-foreground">(optional - PDF, Word, Excel, images, up to 10 MB)</span>
                 </Label>
                 <div className="mt-2">
                   {selectedFile ? (
-                    <div className="flex items-center gap-2 p-2 border rounded bg-blue-50">
-                      <Paperclip className="h-4 w-4 text-blue-600 shrink-0" />
+                    <div className="flex items-center gap-2 p-2 border rounded bg-brand-50">
+                      <Paperclip className="h-4 w-4 text-primary shrink-0" />
                       <span className="text-sm truncate flex-1">{selectedFile.name}</span>
-                      <span className="text-xs text-gray-500 shrink-0">
+                      <span className="text-xs text-muted-foreground shrink-0">
                         {(selectedFile.size / 1024).toFixed(0)} KB
                       </span>
                       <button
@@ -1066,15 +1265,15 @@ export function AppointmentDetailDialog({
                           setUploadError(null)
                           if (fileInputRef.current) fileInputRef.current.value = ""
                         }}
-                        className="text-gray-400 hover:text-red-500"
+                        className="text-muted-foreground hover:text-destructive"
                         aria-label="Remove file"
                       >
                         <X className="h-4 w-4" />
                       </button>
                     </div>
                   ) : (
-                    <label className="flex items-center gap-2 w-fit px-3 py-2 border rounded cursor-pointer hover:bg-gray-50 text-sm">
-                      <Paperclip className="h-4 w-4 text-gray-500" />
+                    <label className="flex items-center gap-2 w-fit px-3 py-2 border rounded cursor-pointer hover:bg-muted text-sm">
+                      <Paperclip className="h-4 w-4 text-muted-foreground" />
                       <span>Choose file</span>
                       <input
                         ref={fileInputRef}
@@ -1095,7 +1294,7 @@ export function AppointmentDetailDialog({
                     </label>
                   )}
                   {uploadError && (
-                    <p className="text-sm text-red-600 mt-1">{uploadError}</p>
+                    <p className="text-sm text-destructive mt-1">{uploadError}</p>
                   )}
                 </div>
               </div>
@@ -1103,7 +1302,7 @@ export function AppointmentDetailDialog({
               {/* Notes */}
               <div>
                 <Label htmlFor="notes">
-                  Brief notes/comments, such as the topic(s) you would like to work on or anything else you would like us to know about your appointment <span className="text-red-500">*</span>
+                  Brief notes/comments, such as the topic(s) you would like to work on or anything else you would like us to know about your appointment <span className="text-destructive">*</span>
                 </Label>
                 <textarea
                   id="notes"
@@ -1123,7 +1322,6 @@ export function AppointmentDetailDialog({
             variant="outline"
             onClick={handleCancelEdit}
             disabled={loading}
-            className="bg-black text-white hover:bg-gray-800"
           >
             Cancel
           </Button>
@@ -1131,7 +1329,6 @@ export function AppointmentDetailDialog({
             type="button"
             onClick={handleSave}
             disabled={loading || !studentName.trim()}
-            className="bg-blue-600 hover:bg-blue-700"
           >
             {loading ? (
               <>
