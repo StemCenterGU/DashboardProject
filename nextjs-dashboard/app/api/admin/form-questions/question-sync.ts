@@ -1,3 +1,4 @@
+import { questionKey } from '@/lib/question-key'
 /**
  * Helpers for the admin question tables (appointment_form_questions,
  * registration_form_questions). Both have UNIQUE(question_number) and
@@ -53,10 +54,6 @@ export function validateQuestionList(
     if (text.length > MAX_QUESTION_TEXT) {
       throw new QuestionError(`Question #${index + 1} text is too long (max ${MAX_QUESTION_TEXT} characters)`)
     }
-    const key = text.toLowerCase()
-    if (seenText.has(key)) throw new QuestionError(`Question #${index + 1} duplicates an earlier question`)
-    seenText.add(key)
-
     let answers: string | null = null
     if (q.possible_answers !== null && q.possible_answers !== undefined) {
       if (typeof q.possible_answers !== 'string') {
@@ -67,6 +64,12 @@ export function validateQuestionList(
         throw new QuestionError(`Question #${index + 1} has too many possible answers`)
       }
     }
+
+    const key = questionKey(text, answers)
+    if (seenText.has(key)) {
+      throw new QuestionError(`Question #${index + 1} duplicates an earlier question (same text and answer options)`)
+    }
+    seenText.add(key)
 
     let id: string | undefined
     if (q.id !== undefined && q.id !== null && q.id !== '') {

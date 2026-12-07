@@ -13,6 +13,7 @@ import { Check, ChevronDown } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { Checkbox } from '@/components/ui/checkbox'
 import { ScrollArea } from '@/components/ui/scroll-area'
+import { questionKey } from '@/lib/question-key'
 
 interface FormQuestion {
   id?: string
@@ -393,8 +394,8 @@ export default function FormSetupPage() {
       return
     }
 
-    if (questions.some((q) => q.question_text.trim().toLowerCase() === text.toLowerCase())) {
-      toast.error('A question with this text already exists')
+    if (questions.some((q) => questionKey(q.question_text, q.possible_answers) === questionKey(text, newQuestion.possible_answers))) {
+      toast.error('This question already exists with the same answer options')
       return
     }
 

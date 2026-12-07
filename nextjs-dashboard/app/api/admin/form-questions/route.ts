@@ -7,6 +7,7 @@ import {
   syncQuestions,
   validateQuestionList,
 } from './question-sync'
+import { questionKey } from '@/lib/question-key'
 
 const TABLE = 'appointment_form_questions'
 const VISIBILITY_OPTIONS = ['Normal Visibility', 'Administrators Only']
@@ -86,17 +87,17 @@ export async function POST(request: NextRequest) {
 
     const { data: existing, error: existingError } = await supabase
       .from(TABLE)
-      .select('question_number, question_text')
+      .select('question_number, question_text, possible_answers')
     if (existingError) {
       return NextResponse.json({ error: 'Failed to load questions' }, { status: 500 })
     }
-    const rows = (existing ?? []) as { question_number: number; question_text: string }[]
+    const rows = (existing ?? []) as { question_number: number; question_text: string; possible_answers: string | null }[]
     if (rows.length >= MAX_QUESTIONS) {
       return NextResponse.json({ error: `Maximum of ${MAX_QUESTIONS} questions reached` }, { status: 400 })
     }
-    const text = String(question.fields.question_text).toLowerCase()
-    if (rows.some((r) => r.question_text?.trim().toLowerCase() === text)) {
-      return NextResponse.json({ error: 'A question with this text already exists' }, { status: 400 })
+    const key = questionKey(String(question.fields.question_text), question.fields.possible_answers as string | null)
+    if (rows.some((r) => questionKey(r.question_text ?? '', r.possible_answers) === key)) {
+      return NextResponse.json({ error: 'This question already exists with the same answer options' }, { status: 400 })
     }
     const used = new Set(rows.map((r) => r.question_number))
     let number = Math.max(0, ...rows.map((r) => r.question_number)) + 1

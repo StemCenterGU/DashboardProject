@@ -9,6 +9,7 @@ import { Textarea } from '@/components/ui/textarea'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { ArrowUp, ArrowDown, Info, Trash2 } from 'lucide-react'
 import { toast } from 'sonner'
+import { questionKey } from '@/lib/question-key'
 
 // Import RichTextEditor as client-only to avoid SSR hydration issues
 const RichTextEditor = dynamic(() => import('@/components/rich-text-editor'), {
@@ -133,8 +134,8 @@ export default function ReportOptionsPage() {
       toast.error('Question text is required')
       return
     }
-    if (questions.some((q) => q.question_text.trim().toLowerCase() === text.toLowerCase())) {
-      toast.error('A question with this text already exists')
+    if (questions.some((q) => questionKey(q.question_text, q.possible_answers) === questionKey(text, newQuestion.possible_answers))) {
+      toast.error('This question already exists with the same answer options')
       return
     }
 
