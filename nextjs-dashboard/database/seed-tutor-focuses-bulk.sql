@@ -69,7 +69,7 @@ ON CONFLICT (tutor_name) DO NOTHING;
 
 -- 2) Link tutors to courses with instructor (match by course_code from focus, or course_name for non-code focuses)
 INSERT INTO tutor_courses (tutor_id, course_id, instructor)
-SELECT t.tutor_id, c.course_id, v.instructor
+SELECT t.tutor_id, c.id, v.instructor
 FROM (VALUES
   ('Aizirek A.'::varchar, 'BCOR105 Found of Busn Enterprise - Dr Michael Messina'::varchar, 'Dr Michael Messina'::varchar),
   ('Aizirek A.'::varchar, 'BCOR105 Found of Busn Enterprise - any instructors'::varchar, 'any instructors'::varchar),
@@ -1785,9 +1785,9 @@ FROM (VALUES
   ('Natalie H.'::varchar, 'Academic AdviceMentoring Not Major-Dependent'::varchar, 'any instructors'::varchar)
 ) AS v(tutor_name, focus, instructor)
 JOIN tutors t ON t.tutor_name = v.tutor_name
-JOIN courses c ON c.active = true AND (
-  (substring(trim(v.focus) from '^([A-Z]{2,}[0-9]+) ') IS NOT NULL AND c.course_code = substring(trim(v.focus) from '^([A-Z]{2,}[0-9]+) '))
+JOIN courses c ON c.code IS NOT NULL AND (
+  (substring(trim(v.focus) from '^([A-Z]{2,}[0-9]+) ') IS NOT NULL AND c.code = substring(trim(v.focus) from '^([A-Z]{2,}[0-9]+) '))
   OR
-  (substring(trim(v.focus) from '^([A-Z]{2,}[0-9]+) ') IS NULL AND c.course_name = trim(v.focus))
+  (substring(trim(v.focus) from '^([A-Z]{2,}[0-9]+) ') IS NULL AND c.name = trim(v.focus))
 )
 ON CONFLICT (tutor_id, course_id, instructor) DO NOTHING;

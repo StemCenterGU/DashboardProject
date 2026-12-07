@@ -74,8 +74,8 @@ export async function GET(request: NextRequest) {
       courseCode
         ? supabase
           .from("tutor_courses")
-          // join through tutor_courses.course_id -> courses.course_id
-          .select("tutor_id, courses!inner(course_code)")
+          // join through tutor_courses.course_id -> courses.id
+          .select("tutor_id, courses!inner(code)")
           .in(
             "instructor",
             instructor
@@ -84,11 +84,11 @@ export async function GET(request: NextRequest) {
                 : [instructor, "any instructors"]
               : ["any instructors", instructor].filter(Boolean) as string[]
           )
-          .eq("courses.course_code", courseCode)
+          .eq("courses.code", courseCode)
         : focusName
           ? supabase
             .from("tutor_courses")
-            .select("tutor_id, courses!inner(course_name)")
+            .select("tutor_id, courses!inner(name)")
             .in(
               "instructor",
               instructor
@@ -97,7 +97,7 @@ export async function GET(request: NextRequest) {
                   : [instructor, "any instructors"]
                 : ["any instructors", instructor].filter(Boolean) as string[]
             )
-            .eq("courses.course_name", focusName)
+            .eq("courses.name", focusName)
           : Promise.resolve({ data: null, error: null }),
     ])
 
