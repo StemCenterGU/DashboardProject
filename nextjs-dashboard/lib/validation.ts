@@ -55,7 +55,7 @@ export const createAppointmentSchema = z.object({
   tutor_name: z.string().max(255).optional(),
   student_name: z.string().min(1, 'Student name is required').max(255),
   student_email: emailSchema.optional(),
-  course_id: uuidSchema.optional(),
+  course_id: z.coerce.number().int().positive().optional(),
   course_name: z.string().max(255).optional(),
   course_code: z.string().max(50).optional(),
   /** A course_focus_options label; the server fills in the course from it */
@@ -163,7 +163,7 @@ export const analyticsFilterSchema = z.object({
   custom_start_date: dateSchema.optional(),
   custom_end_date: dateSchema.optional(),
   tutor_ids: z.array(uuidSchema).optional(),
-  course_ids: z.array(uuidSchema).optional(),
+  course_ids: z.array(z.coerce.number().int().positive()).optional(),
   status: z.array(appointmentStatusSchema).optional(),
   is_online: z.boolean().optional(),
   is_walk_in: z.boolean().optional(),

@@ -72,7 +72,13 @@ const NORMALIZERS: Record<string, (v: unknown) => unknown> = {
   },
   missing_information: (v) => list(v, 'Missing information'),
   department: (v) => text(v, 'Department', 200),
-  course_id: (v) => text(v, 'Course', 255),
+  // courses.id
+  course_id: (v) => {
+    if (v === null || v === undefined || v === '') return null
+    const n = Number(v)
+    if (!Number.isInteger(n) || n <= 0) throw new ReportInputError('Course must be a course from the list')
+    return n
+  },
   instructor: (v) => text(v, 'Instructor', 200),
   email_automation_enabled: (v) => v === true,
   advisor_email: (v) => {

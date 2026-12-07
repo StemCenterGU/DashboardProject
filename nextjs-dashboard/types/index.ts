@@ -70,7 +70,7 @@ export interface Appointment {
   tutor_name?: string
   student_name: string
   student_email?: string
-  course_id?: string
+  course_id?: number | null
   course_name?: string
   appointment_date: string
   start_time: string

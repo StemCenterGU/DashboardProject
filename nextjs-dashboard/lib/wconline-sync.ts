@@ -240,62 +240,38 @@ export class WCOnlineSyncService {
   private async findOrCreateCourse(
     courseCode?: string,
     courseName?: string
-  ): Promise<string | null> {
-    if (!courseCode && !courseName) {
-      return null
+  ): Promise<number | null> {
+    // courses columns are id / code (unique, required) / name
+    const code = [courseCode, courseName]
+      .map(v => String(v ?? "").trim().toUpperCase().match(/^([A-Z]{2,}\d+[A-Z]?)(?=[\s-]|$)/)?.[1])
+      .find(Boolean)
+    const name = String(courseName ?? "").trim()
+
+    if (code) {
+      const { data } = await this.supabase.from("courses").select("id").eq("code", code).limit(1)
+      if (data && data.length > 0) return data[0].id
     }
 
-    // Try to find by course code
-    if (courseCode) {
-      const { data: courses } = await this.supabase
-        .from('courses')
-        .select('course_id')
-        .eq('course_code', courseCode.toUpperCase())
-        .limit(1)
-
-      if (courses && courses.length > 0) {
-        return courses[0].course_id
-      }
+    if (name) {
+      // Exact, case-insensitive name match (wildcards in the name are escaped)
+      const pattern = name.replace(/[\\%_]/g, (m) => "\\" + m)
+      const { data } = await this.supabase.from("courses").select("id").ilike("name", pattern).limit(1)
+      if (data && data.length > 0) return data[0].id
     }
 
-    // Try to find by name
-    if (courseName) {
-      const { data: courses } = await this.supabase
-        .from('courses')
-        .select('course_id')
-        .ilike('course_name', `%${courseName}%`)
-        .limit(1)
-
-      if (courses && courses.length > 0) {
-        return courses[0].course_id
-      }
-    }
-
-    // Create new course
-    const courseData: any = {
-      active: true,
-    }
-
-    if (courseCode) {
-      courseData.course_code = courseCode.toUpperCase()
-    }
-    if (courseName) {
-      courseData.course_name = courseName
-    } else if (courseCode) {
-      courseData.course_name = courseCode
-    }
-
-    const { data: newCourse, error } = await this.supabase
-      .from('courses')
-      .insert(courseData)
-      .select('course_id')
+    // A course can only be created with a real course code (code is required and unique)
+    if (!code) return null
+    const rest = name.toUpperCase().startsWith(code) ? name.slice(code.length).trim() : name
+    const { data: created, error } = await this.supabase
+      .from("courses")
+      .insert({ code, name: rest || code })
+      .select("id")
       .single()
+    if (!error && created) return created.id
 
-    if (!error && newCourse) {
-      return newCourse.course_id
-    }
-
-    return null
+    // Another sync may have created it in the meantime
+    const { data } = await this.supabase.from("courses").select("id").eq("code", code).limit(1)
+    return data && data.length > 0 ? data[0].id : null
   }
 
   /**
@@ -340,9 +316,9 @@ export class WCOnlineSyncService {
     // Find or create course
     const courseId = await this.findOrCreateCourse(courseCode, courseName)
 
-    if (!courseId) {
-      console.warn(`Could not find/create course for: ${courseCode || courseName}`)
-      return null
+    // An unknown course does not drop the appointment: it is kept with its course text, unlinked
+    if (!courseId && (courseCode || courseName)) {
+      console.warn(`No course found for: ${courseCode || courseName}`)
     }
 
     // Parse date (handle different formats)
@@ -396,6 +372,7 @@ export class WCOnlineSyncService {
       tutor_id: tutorId,
       student_name: studentName,
       course_id: courseId,
+      course_name: String(courseName || courseCode || "").trim() || null,
       appointment_date: appointmentDate,
       start_time: startTime,
       end_time: endTime || startTime,

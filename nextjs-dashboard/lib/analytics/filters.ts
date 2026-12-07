@@ -101,6 +101,17 @@ function parseUuidList(raw: string, name: string): string[] {
   return items
 }
 
+/** Comma-separated positive integer ids (courses.id), kept as strings */
+function parseIntIdList(raw: string, name: string): string[] {
+  const items = splitList(raw, name)
+  for (const id of items) {
+    if (!/^[1-9]\d{0,9}$/.test(id)) {
+      throw new FilterValidationError(`Invalid id in ${name}`)
+    }
+  }
+  return items
+}
+
 function parseBool(raw: string, name: string): boolean {
   if (raw === 'true') return true
   if (raw === 'false') return false
@@ -165,7 +176,7 @@ export function parseAnalyticsFilters(sp: URLSearchParams): AnalyticsFilters {
   if (tutorIds) filters.tutor_ids = parseUuidList(tutorIds, 'tutor_ids')
 
   const courseIds = sp.get('course_ids')
-  if (courseIds) filters.course_ids = parseUuidList(courseIds, 'course_ids')
+  if (courseIds) filters.course_ids = parseIntIdList(courseIds, 'course_ids')
 
   const status = sp.get('status')
   if (status) {

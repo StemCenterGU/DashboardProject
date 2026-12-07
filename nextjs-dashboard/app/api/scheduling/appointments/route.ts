@@ -278,6 +278,7 @@ export async function POST(request: NextRequest) {
 
     // The chosen focus decides the course: it must be an active option, and options tied to a
     // course fill in course_code and course_name ("MATH141 Calculus 2", as in imported bookings)
+    let courseId: number | null = course_id ?? null
     let courseCode = course_code?.trim() || null
     let courseName = course_name?.trim() || null
     const focusText = focus?.trim() || null
@@ -297,11 +298,12 @@ export async function POST(request: NextRequest) {
         courseCode = option.course_code
         const { data: course } = await db
           .from("courses")
-          .select("name")
+          .select("id, name")
           .eq("code", option.course_code)
           .limit(1)
           .maybeSingle()
         courseName = course?.name ? `${option.course_code} ${course.name}` : option.course_code
+        courseId = course?.id ?? null
       }
     }
 
@@ -312,7 +314,7 @@ export async function POST(request: NextRequest) {
       tutor_name: tutorRow.tutor_name || tutor_name || null,
       student_name,
       student_email: student_email || null,
-      course_id: course_id || null,
+      course_id: courseId,
       course_name: courseName,
       course_code: courseCode,
       focus: focusText,
