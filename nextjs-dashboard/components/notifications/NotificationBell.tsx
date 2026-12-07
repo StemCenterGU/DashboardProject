@@ -5,6 +5,7 @@ import { Bell } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Badge } from "@/components/ui/badge"
 import { NotificationDropdown } from "./NotificationDropdown"
+import { isPageUnloading } from "@/lib/page-unload"
 import {
   Popover,
   PopoverContent,
@@ -23,7 +24,7 @@ export function NotificationBell() {
         setUnreadCount(data.unreadCount || 0)
       }
     } catch (error) {
-      console.error('Failed to fetch unread count:', error)
+      if (!isPageUnloading()) console.error('Failed to fetch unread count:', error)
     }
   }
 

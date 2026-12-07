@@ -26,7 +26,7 @@ import {
 import { Input } from '@/components/ui/input'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import { Card, CardContent, CardDescription, CardHeader } from '@/components/ui/card'
 import { Search, Loader2, UserCog, RefreshCw } from 'lucide-react'
 import { toast } from 'sonner'
 import { Pagination } from '@/components/shared'
@@ -152,10 +152,10 @@ export default function AdminUsersPage() {
         <CardHeader>
           <div className="flex flex-wrap items-center justify-between gap-4">
             <div>
-              <CardTitle className="text-2xl flex items-center gap-2">
-                <UserCog className="h-6 w-6 text-primary" />
+              <h1 className="flex items-center gap-2 text-2xl font-semibold leading-none tracking-tight">
+                <UserCog className="h-6 w-6 text-primary" aria-hidden />
                 User Management
-              </CardTitle>
+              </h1>
               <CardDescription>View accounts and change their roles</CardDescription>
             </div>
             <div className="flex items-center gap-2">

@@ -32,6 +32,7 @@ import {
 import { NotificationBell } from "@/components/notifications/NotificationBell"
 import { canAccessPage, getHomePath, getRoleDisplayName, hasPermission } from "@/lib/roles"
 import { cn } from "@/lib/utils"
+import { isPageUnloading } from "@/lib/page-unload"
 
 type NavUser = { email?: string; full_name?: string; role: string | null } | null
 
@@ -95,7 +96,7 @@ export function Navbar() {
           }
         )
       } catch (error) {
-        console.error("Error fetching user info:", error)
+        if (!cancelled && !isPageUnloading()) console.error("Error fetching user info:", error)
       }
     }
 
