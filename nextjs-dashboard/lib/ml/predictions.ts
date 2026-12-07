@@ -39,10 +39,6 @@ function growthPercent(data: number[]): number {
   return earlierAvg > 0 ? ((recentAvg - earlierAvg) / earlierAvg) * 100 : 0
 }
 
-/** YYYY-MM-DD in local time */
-function localDate(d: Date): string {
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
-}
 
 export interface PredictionResult {
   predicted: number
@@ -239,45 +235,81 @@ export function predictPeakHoursEnhanced(hourlyData: number[]): PeakHourPredicti
  */
 export interface CapacityRecommendation {
   date: string
+  /** Tutors needed to cover the predicted appointments */
   recommended_tutors: number
+  /** Tutors with availability on this weekday (from the weekly schedule) */
+  scheduled_tutors: number
+  /** Tutor hours on the weekly schedule for this weekday */
+  scheduled_hours: number
   predicted_appointments: number
+  /** Appointments the scheduled hours can hold at the average appointment length */
   current_capacity: number
-  utilization_rate: number
+  /** Share of scheduled tutor hours the predicted appointments would use; null when nobody is scheduled */
+  utilization_rate: number | null
   recommendation: 'increase' | 'decrease' | 'maintain'
   reason: string
 }
 
-export function generateCapacityRecommendations(
-  predictedAppointments: number[],
-  dates: string[],
-  currentTutorCount: number,
-  avgAppointmentsPerTutor: number = 8
-): CapacityRecommendation[] {
-  return dates.map((date, index) => {
-    const predicted = predictedAppointments[index] || 0
-    const currentCapacity = currentTutorCount * avgAppointmentsPerTutor
-    const utilizationRate = currentCapacity > 0 ? (predicted / currentCapacity) * 100 : 0
-    const recommendedTutors = avgAppointmentsPerTutor > 0 ? Math.ceil(predicted / avgAppointmentsPerTutor) : 0
-    
-    let recommendation: 'increase' | 'decrease' | 'maintain' = 'maintain'
-    let reason = 'Capacity is optimal'
+/** Predicted use above this share of scheduled tutor hours suggests adding tutors */
+export const HIGH_UTILIZATION_PERCENT = 90
+/** Predicted use below this share (with more than one tutor scheduled) suggests the day is overstaffed */
+export const LOW_UTILIZATION_PERCENT = 50
 
-    if (utilizationRate > 90) {
+export interface CapacityDay {
+  date: string
+  predicted: number
+  scheduledTutors: number
+  scheduledHours: number
+}
+
+/**
+ * Compare predicted demand with the tutors actually scheduled that day.
+ * @param avgAppointmentHours average appointment length in the history window
+ * @param avgHoursPerTutorDay average scheduled hours per tutor per working day (used when nobody is scheduled)
+ */
+export function generateCapacityRecommendations(
+  days: CapacityDay[],
+  avgAppointmentHours: number,
+  avgHoursPerTutorDay: number
+): CapacityRecommendation[] {
+  const apptHours = avgAppointmentHours > 0 ? avgAppointmentHours : 1
+  return days.map(({ date, predicted, scheduledTutors, scheduledHours }) => {
+    const neededHours = predicted * apptHours
+    const hoursPerTutor = scheduledTutors > 0 ? scheduledHours / scheduledTutors : avgHoursPerTutorDay
+    const recommendedTutors = predicted > 0 && hoursPerTutor > 0 ? Math.ceil(neededHours / hoursPerTutor) : 0
+    const capacity = Math.floor(scheduledHours / apptHours)
+    const utilization = scheduledHours > 0 ? (neededHours / scheduledHours) * 100 : null
+    const expected = Math.round(predicted * 10) / 10
+
+    let recommendation: CapacityRecommendation['recommendation'] = 'maintain'
+    let reason: string
+    if (utilization === null) {
+      if (predicted > 0) {
+        recommendation = 'increase'
+        reason = `No tutors are scheduled on this weekday, but about ${expected} appointment(s) are expected. Consider scheduling ${Math.max(1, recommendedTutors)} tutor(s).`
+      } else {
+        reason = 'No tutors are scheduled and no appointments are expected.'
+      }
+    } else if (utilization > HIGH_UTILIZATION_PERCENT) {
       recommendation = 'increase'
-      reason = `High utilization (${utilizationRate.toFixed(1)}%). Consider adding ${Math.max(1, recommendedTutors - currentTutorCount)} tutor(s)`
-    } else if (utilizationRate < 50 && currentTutorCount > 1) {
+      reason = `Expected bookings fill ${utilization.toFixed(0)}% of the ${scheduledHours} scheduled tutor hours. Consider adding ${Math.max(1, recommendedTutors - scheduledTutors)} tutor(s).`
+    } else if (utilization < LOW_UTILIZATION_PERCENT && scheduledTutors > 1) {
       recommendation = 'decrease'
-      reason = `Low utilization (${utilizationRate.toFixed(1)}%). Could reduce to ${Math.max(1, recommendedTutors)} tutor(s)`
+      reason = `Expected bookings use ${utilization.toFixed(0)}% of the ${scheduledHours} scheduled tutor hours; ${Math.max(1, recommendedTutors)} of ${scheduledTutors} tutors would cover them.`
+    } else {
+      reason = `Expected bookings use ${utilization.toFixed(0)}% of the ${scheduledHours} scheduled tutor hours.`
     }
 
     return {
       date,
       recommended_tutors: recommendedTutors,
-      predicted_appointments: predicted,
-      current_capacity: currentCapacity,
-      utilization_rate: Math.round(utilizationRate * 10) / 10,
+      scheduled_tutors: scheduledTutors,
+      scheduled_hours: Math.round(scheduledHours * 10) / 10,
+      predicted_appointments: expected,
+      current_capacity: capacity,
+      utilization_rate: utilization === null ? null : Math.round(utilization * 10) / 10,
       recommendation,
-      reason
+      reason,
     }
   })
 }
@@ -292,29 +324,36 @@ export interface TutorWorkloadPrediction {
   predicted_hours: number
   current_workload: number
   workload_change: number
-  recommendation: 'overloaded' | 'optimal' | 'underutilized'
+  /** Hours the tutor is on the weekly schedule */
+  weekly_available_hours: number
+  /** Predicted hours as a share of scheduled hours; null when the tutor has no schedule */
+  utilization_rate: number | null
+  recommendation: 'overloaded' | 'optimal' | 'underutilized' | 'no_schedule'
 }
 
 export function predictTutorWorkload(
-  tutorData: { tutor_id: string; tutor_name: string; historical_appointments: number[]; historical_hours: number[] }[],
+  tutorData: {
+    tutor_id: string
+    tutor_name: string
+    historical_appointments: number[]
+    historical_hours: number[]
+    weekly_available_hours: number
+  }[],
   daysAhead: number = 7
 ): TutorWorkloadPrediction[] {
+  const weeksAhead = Math.max(1, Math.round(daysAhead / 7))
   return tutorData.map(tutor => {
     // Series are weekly buckets; predict the next bucket
-    const appointmentPrediction = predictAppointments(tutor.historical_appointments, Math.max(1, Math.round(daysAhead / 7)))
-    const hoursPrediction = predictAppointments(tutor.historical_hours, Math.max(1, Math.round(daysAhead / 7)))
-    
+    const appointmentPrediction = predictAppointments(tutor.historical_appointments, weeksAhead)
+    const hoursPrediction = predictAppointments(tutor.historical_hours, weeksAhead)
     const currentAppointments = tutor.historical_appointments[tutor.historical_appointments.length - 1] || 0
-    const currentHours = tutor.historical_hours[tutor.historical_hours.length - 1] || 0
-    
-    const workloadChange = appointmentPrediction.predicted - currentAppointments
-    
-    let recommendation: 'overloaded' | 'optimal' | 'underutilized' = 'optimal'
-    if (appointmentPrediction.predicted > 15) {
-      recommendation = 'overloaded'
-    } else if (appointmentPrediction.predicted < 5) {
-      recommendation = 'underutilized'
-    }
+
+    const available = tutor.weekly_available_hours
+    const utilization = available > 0 ? (hoursPrediction.predicted / available) * 100 : null
+    let recommendation: TutorWorkloadPrediction['recommendation'] = 'optimal'
+    if (utilization === null) recommendation = 'no_schedule'
+    else if (utilization > HIGH_UTILIZATION_PERCENT) recommendation = 'overloaded'
+    else if (utilization < LOW_UTILIZATION_PERCENT) recommendation = 'underutilized'
 
     return {
       tutor_id: tutor.tutor_id,
@@ -322,14 +361,16 @@ export function predictTutorWorkload(
       predicted_appointments: appointmentPrediction.predicted,
       predicted_hours: Math.round(hoursPrediction.predicted * 10) / 10,
       current_workload: currentAppointments,
-      workload_change: workloadChange,
-      recommendation
+      workload_change: appointmentPrediction.predicted - currentAppointments,
+      weekly_available_hours: Math.round(available * 10) / 10,
+      utilization_rate: utilization === null ? null : Math.round(utilization * 10) / 10,
+      recommendation,
     }
   }).sort((a, b) => b.predicted_appointments - a.predicted_appointments)
 }
 
 /**
- * Extended forecast (30-day) with daily breakdown
+ * Extended (multi-day) forecast with a daily breakdown
  */
 export interface ExtendedForecast {
   daily_predictions: { date: string; predicted: number; confidence: number }[]
@@ -337,65 +378,104 @@ export interface ExtendedForecast {
   average_daily: number
   peak_day: { date: string; predicted: number }
   trend: 'increasing' | 'decreasing' | 'stable'
+  /** False when the history ends too long before the forecast to project its trend */
+  trend_applied: boolean
+  /** Average appointments per weekday in the history (Sunday first) */
+  weekday_averages: number[]
 }
 
+const DAY_MS = 24 * 60 * 60 * 1000
+function utcDay(date: string): number {
+  const [y, m, d] = date.split('-').map(Number)
+  return Date.UTC(y, m - 1, d)
+}
+function weekdayOf(date: string): number {
+  return new Date(utcDay(date)).getUTCDay()
+}
+
+/**
+ * Forecast each date from the history alone:
+ * - the weekly pattern is each weekday's average relative to the overall average,
+ * - the level and trend come from a linear fit of the history with that pattern removed,
+ * - confidence shrinks with the fit's error and with distance from the history.
+ * @param applyTrend set false when the history ended long ago; the trend is then not extended across the gap
+ */
 export function predictExtendedForecast(
-  historicalData: number[],
-  daysAhead: number = 30
+  history: { date: string; count: number }[],
+  forecastDates: string[],
+  applyTrend = true
 ): ExtendedForecast {
-  historicalData = historicalData.map(v => finite(v))
-  if (historicalData.length < 2 || daysAhead < 1) {
-    return {
-      daily_predictions: [],
-      total_predicted: 0,
-      average_daily: 0,
-      peak_day: { date: '', predicted: 0 },
-      trend: 'stable'
-    }
+  const values = history.map(h => finite(h.count))
+  const n = values.length
+  const mean = n > 0 ? values.reduce((a, b) => a + b, 0) / n : 0
+  const empty: ExtendedForecast = {
+    daily_predictions: [],
+    total_predicted: 0,
+    average_daily: 0,
+    peak_day: { date: '', predicted: 0 },
+    trend: 'stable',
+    trend_applied: false,
+    weekday_averages: new Array(7).fill(0),
+  }
+  if (n < 2 || forecastDates.length === 0 || mean === 0) return empty
+
+  // Weekly pattern learned from the history
+  const daySum = new Array(7).fill(0)
+  const dayCount = new Array(7).fill(0)
+  history.forEach((h, i) => {
+    const d = weekdayOf(h.date)
+    daySum[d] += values[i]
+    dayCount[d]++
+  })
+  const weekdayAverages = daySum.map((s, d) => (dayCount[d] ? s / dayCount[d] : 0))
+  // A weekday absent from the history gets the overall average (no information either way)
+  const factor = weekdayAverages.map((avg, d) => (dayCount[d] ? avg / mean : 1))
+
+  // History with the weekly pattern removed (weekdays that never have appointments carry no signal)
+  const points: [number, number][] = []
+  values.forEach((v, i) => {
+    const f = factor[weekdayOf(history[i].date)]
+    if (f > 0) points.push([i, v / f])
+  })
+  const m = points.length
+  const xMean = points.reduce((s, [x]) => s + x, 0) / m
+  const yMean = points.reduce((s, [, y]) => s + y, 0) / m
+  const sxx = points.reduce((s, [x]) => s + (x - xMean) ** 2, 0)
+  const sxy = points.reduce((s, [x, y]) => s + (x - xMean) * (y - yMean), 0)
+  // A trend needs at least two weeks of usable history
+  const useTrend = applyTrend && m >= 14 && sxx > 0
+  const slope = useTrend ? sxy / sxx : 0
+  const fitted = (x: number) => yMean + slope * (x - xMean)
+  const residualStd = Math.sqrt(points.reduce((s, [x, y]) => s + (y - fitted(x)) ** 2, 0) / m)
+  const baseConfidence = Math.max(0.1, Math.min(0.95, 1 - residualStd / Math.max(yMean, 1e-9)))
+
+  const lastIndex = n - 1
+  const lastDay = utcDay(history[lastIndex].date)
+  const dailyPredictions = forecastDates.map(date => {
+    const stepsAhead = Math.max(1, Math.round((utcDay(date) - lastDay) / DAY_MS))
+    const level = useTrend ? fitted(lastIndex + stepsAhead) : yMean
+    const predicted = Math.round(Math.max(0, level) * factor[weekdayOf(date)] * 10) / 10
+    const confidence = Math.max(0.1, baseConfidence * Math.sqrt(n / (n + stepsAhead)))
+    return { date, predicted, confidence: Math.round(confidence * 100) / 100 }
+  })
+
+  let trend: ExtendedForecast['trend'] = 'stable'
+  if (useTrend && yMean > 0) {
+    const weeklyChange = (slope * 7) / yMean
+    if (weeklyChange > 0.1) trend = 'increasing'
+    else if (weeklyChange < -0.1) trend = 'decreasing'
   }
 
-  const dailyPredictions: { date: string; predicted: number; confidence: number }[] = []
-  const startDate = new Date()
-  startDate.setDate(startDate.getDate() + 1)
-
-  // Use moving average with trend for extended forecast
-  const recentAvg = historicalData.slice(-7).reduce((a, b) => a + b, 0) / Math.min(7, historicalData.length)
-  const trend = detectTrend(historicalData)
-
-  const trendFactor = trend === 'increasing' ? 1.02 : trend === 'decreasing' ? 0.98 : 1.0
-  const basePrediction = recentAvg
-
-  for (let i = 0; i < daysAhead; i++) {
-    const date = new Date(startDate)
-    date.setDate(date.getDate() + i)
-    
-    // Apply weekly pattern (lower on weekends)
-    const dayOfWeek = date.getDay()
-    const weekendFactor = (dayOfWeek === 0 || dayOfWeek === 6) ? 0.6 : 1.0
-    
-    // Apply trend and weekly pattern
-    const predicted = Math.max(0, Math.round(basePrediction * Math.pow(trendFactor, i) * weekendFactor))
-    
-    // Confidence decreases over time
-    const confidence = Math.max(0.3, 0.95 - (i * 0.02))
-    
-    dailyPredictions.push({
-      date: localDate(date),
-      predicted,
-      confidence: Math.round(confidence * 100) / 100
-    })
-  }
-
-  const totalPredicted = dailyPredictions.reduce((sum, p) => sum + p.predicted, 0)
-  const averageDaily = totalPredicted / daysAhead
-  const peakDay = dailyPredictions.reduce((max, p) => p.predicted > max.predicted ? p : max, dailyPredictions[0] || { date: '', predicted: 0 })
+  const total = dailyPredictions.reduce((s, p) => s + p.predicted, 0)
+  const peakDay = dailyPredictions.reduce((max, p) => (p.predicted > max.predicted ? p : max), dailyPredictions[0])
 
   return {
     daily_predictions: dailyPredictions,
-    total_predicted: totalPredicted,
-    average_daily: Math.round(averageDaily * 10) / 10,
-    peak_day: peakDay,
-    trend
+    total_predicted: Math.round(total),
+    average_daily: Math.round((total / dailyPredictions.length) * 10) / 10,
+    peak_day: { date: peakDay.date, predicted: peakDay.predicted },
+    trend,
+    trend_applied: useTrend,
+    weekday_averages: weekdayAverages.map(v => Math.round(v * 100) / 100),
   }
 }
-

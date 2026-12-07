@@ -128,7 +128,6 @@ export interface DashboardSummary {
   unique_tutors: number
   unique_courses: number
   average_duration: number
-  pending_confirmations?: number
   cancelled_count?: number
   active_tutors?: number
 }

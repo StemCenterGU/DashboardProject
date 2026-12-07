@@ -11,14 +11,11 @@ import {
 } from '@/lib/analytics'
 
 const DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday']
-const TIME_SLOTS = [
-  '8:00-10:00', '10:00-12:00', '12:00-14:00',
-  '14:00-16:00', '16:00-18:00', '18:00-20:00', '20:00-22:00',
-]
 
-function timeSlotFor(hour: number): string | null {
-  if (hour < 8 || hour >= 22) return null
-  return TIME_SLOTS[Math.floor((hour - 8) / 2)]
+/** Two-hour slots starting on even hours, e.g. 14 -> "14:00-16:00" */
+function timeSlotFor(hour: number): string {
+  const start = hour - (hour % 2)
+  return `${start}:00-${start + 2}:00`
 }
 
 /** Largest cell value in the formatted rows (only the cells that are displayed). */
@@ -97,13 +94,20 @@ export async function GET(request: NextRequest) {
       return NextResponse.json({ type: 'tutor_day', columns: DAYS, data, max_value: maxCell(data, DAYS) })
     }
 
-    // course_timeslot
+    // course_timeslot: columns span the hours that actually have appointments
+    const startHours = appointments
+      .map((apt: any) => hourFromTime(apt.start_time))
+      .filter((h: number | null): h is number => h !== null)
+    const TIME_SLOTS: string[] = []
+    if (startHours.length) {
+      const first = Math.min(...startHours) - (Math.min(...startHours) % 2)
+      for (let h = first; h <= Math.max(...startHours); h += 2) TIME_SLOTS.push(timeSlotFor(h))
+    }
     const rows = new Map<string, Record<string, string | number>>()
     appointments.forEach((apt: any) => {
       const hour = hourFromTime(apt.start_time)
       if (hour === null) return
       const slot = timeSlotFor(hour)
-      if (!slot) return
       const courseName = apt.course_name || 'No course'
       let row = rows.get(courseName)
       if (!row) {

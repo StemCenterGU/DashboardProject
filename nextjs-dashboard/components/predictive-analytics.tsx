@@ -10,12 +10,19 @@ interface Forecast {
   total_predicted: number
   average_daily: number
   peak_day: { date: string; predicted: number }
+  trend_applied?: boolean
   trend: 'increasing' | 'decreasing' | 'stable'
 }
 
 interface ForecastResponse {
   forecast: Forecast | null
-  window?: { start_date: string; end_date: string; days: number }
+  window?: {
+    start_date: string
+    end_date: string
+    days: number
+    latest_data_fallback?: boolean
+    days_since_history?: number
+  }
 }
 
 function formatDay(date: string) {
@@ -25,7 +32,8 @@ function formatDay(date: string) {
 }
 
 /**
- * Next-7-days appointment forecast based on the last 30 days of history.
+ * Next-7-days appointment forecast. History is the latest 30 days, or the 30 days up to the most
+ * recent appointment when nothing was booked recently (the API reports which).
  */
 export function PredictiveAnalytics() {
   const [data, setData] = useState<ForecastResponse | null>(null)
@@ -70,7 +78,11 @@ export function PredictiveAnalytics() {
           {forecast && <TrendIcon className={`h-4 w-4 ${trendColor}`} aria-hidden="true" />}
         </CardTitle>
         <CardDescription>
-          Next 7 days, projected from the last {data?.window?.days ?? 30} days of appointments
+          {data?.window
+            ? data.window.latest_data_fallback
+              ? `Next 7 days. Nothing was booked recently, so this uses the ${data.window.days} days up to the latest appointment (${formatDay(data.window.start_date)} to ${formatDay(data.window.end_date)}).`
+              : `Next 7 days, projected from appointments ${formatDay(data.window.start_date)} to ${formatDay(data.window.end_date)}`
+            : 'Next 7 days'}
         </CardDescription>
       </CardHeader>
       <CardContent>
@@ -102,7 +114,7 @@ export function PredictiveAnalytics() {
             <div>
               <p className="text-sm text-muted-foreground">Trend</p>
               <p className={`text-lg font-semibold capitalize ${trendColor}`}>
-                {forecast.trend}
+                {forecast.trend_applied === false ? 'Not projected' : forecast.trend}
                 {avgConfidence !== null && (
                   <span className="ml-2 text-xs font-normal text-muted-foreground">
                     {Math.round(avgConfidence * 100)}% confidence
@@ -113,7 +125,7 @@ export function PredictiveAnalytics() {
           </div>
         ) : (
           <p className="py-6 text-center text-sm text-muted-foreground">
-            No appointments in the last 30 days, so there is nothing to forecast yet.
+            There are no appointments yet, so there is nothing to forecast.
           </p>
         )}
       </CardContent>

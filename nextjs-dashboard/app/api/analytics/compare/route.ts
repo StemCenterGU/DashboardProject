@@ -6,10 +6,22 @@ import {
   FilterValidationError,
   parseAnalyticsFilters,
   parseDate,
+  parseDateRange,
+  formatLocalDate,
+  eachDateInRange,
   analyticsErrorResponse,
 } from '@/lib/analytics'
 
 const MAX_COMPARE_ITEMS = 20
+/** Longest range that can be compared with the period before it (ten years) */
+const MAX_PERIOD_DAYS = 3650
+
+function shiftDate(date: string, days: number): string {
+  const [y, m, d] = date.split('-').map(Number)
+  const dt = new Date(Date.UTC(y, m - 1, d))
+  dt.setUTCDate(dt.getUTCDate() + days)
+  return dt.toISOString().slice(0, 10)
+}
 
 function round1(n: number) {
   return Math.round(n * 10) / 10
@@ -39,11 +51,36 @@ export async function GET(request: NextRequest) {
     const compareType = searchParams.get('type') || 'time_period'
 
     if (compareType === 'time_period') {
-      const p1Start = parseDate(searchParams.get('period1_start'), 'period1_start')
-      const p1End = parseDate(searchParams.get('period1_end'), 'period1_end')
-      const p2Start = parseDate(searchParams.get('period2_start'), 'period2_start')
-      const p2End = parseDate(searchParams.get('period2_end'), 'period2_end')
+      let p1Start = parseDate(searchParams.get('period1_start'), 'period1_start')
+      let p1End = parseDate(searchParams.get('period1_end'), 'period1_end')
+      let p2Start = parseDate(searchParams.get('period2_start'), 'period2_start')
+      let p2End = parseDate(searchParams.get('period2_end'), 'period2_end')
+      const explicit = [p1Start, p1End, p2Start, p2End]
+      if (explicit.some(Boolean) && !explicit.every(Boolean)) {
+        throw new FilterValidationError('Give all four period dates, or none')
+      }
 
+      if (!p1Start) {
+        // No periods given: compare the selected range (start_date/end_date) with the equally long
+        // period just before it. Without a range, use the latest week that has appointments.
+        const range = parseDateRange(searchParams.get('start_date'), searchParams.get('end_date'))
+        const today = formatLocalDate(new Date())
+        let end = range.end_date
+        if (!end) {
+          const latest = await analytics.getLatestAppointmentDate(today)
+          end = latest && latest < shiftDate(today, -6) ? latest : today
+        }
+        const start = range.start_date ?? shiftDate(end, -6)
+        if (start > end) throw new FilterValidationError('start_date must be on or before end_date')
+        const days = eachDateInRange(start, end, MAX_PERIOD_DAYS + 1).length
+        if (days > MAX_PERIOD_DAYS) {
+          throw new FilterValidationError(`Choose a range of at most ${MAX_PERIOD_DAYS} days to compare with the period before it`)
+        }
+        p2Start = start
+        p2End = end
+        p1End = shiftDate(start, -1)
+        p1Start = shiftDate(start, -days)
+      }
       if (!p1Start || !p1End || !p2Start || !p2End) {
         throw new FilterValidationError('Missing date parameters for comparison')
       }

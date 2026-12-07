@@ -35,6 +35,10 @@ const PREDICTION_TYPES = [
 
 /** Longest history window used for a forecast (keeps per-day loops bounded). */
 const MAX_WINDOW_DAYS = 730
+/** History used when no date range is given */
+const DEFAULT_WINDOW_DAYS = 30
+/** Longest gap between the end of the history and today over which the trend is still projected */
+const TREND_GAP_DAYS = 7
 
 function shiftDate(date: string, days: number): string {
   const [y, m, d] = date.split('-').map(Number)
@@ -71,10 +75,21 @@ export async function GET(request: NextRequest) {
     const defaultDays = predictionType === 'extended_forecast' ? 30 : 7
     const daysAhead = parseIntParam(searchParams.get('days'), defaultDays, 1, 90)
 
-    // History window: the requested range, or the 30 days ending today
+    // History window: the requested range, or the latest 30 days. When nothing was booked in the
+    // 30 days ending today, the default window moves back to end on the most recent appointment
+    // so the forecast still has history (the response says so through window.latest_data_fallback).
+    const today = formatLocalDate(new Date())
     const range = parseDateRange(searchParams.get('start_date'), searchParams.get('end_date'))
-    const end = range.end_date ?? formatLocalDate(new Date())
-    let start = range.start_date ?? shiftDate(end, -29)
+    let end = range.end_date ?? today
+    let latestDataFallback = false
+    if (!range.start_date && !range.end_date) {
+      const latest = await analytics.getLatestAppointmentDate(today)
+      if (latest && latest < shiftDate(today, -(DEFAULT_WINDOW_DAYS - 1))) {
+        end = latest
+        latestDataFallback = true
+      }
+    }
+    let start = range.start_date ?? shiftDate(end, -(DEFAULT_WINDOW_DAYS - 1))
     if (start > end) {
       throw new FilterValidationError('start_date must be on or before end_date')
     }
@@ -85,7 +100,18 @@ export async function GET(request: NextRequest) {
       windowDates = eachDateInRange(start, end, MAX_WINDOW_DAYS)
     }
     const filters = { start_date: start, end_date: end }
-    const window = { start_date: start, end_date: end, days: windowDates.length }
+    // The trend is only projected forward when the history runs up to (about) today
+    const daysSinceHistory = Math.max(0, eachDateInRange(end, today, MAX_WINDOW_DAYS + 2).length - 1)
+    const applyTrend = end <= today && daysSinceHistory <= TREND_GAP_DAYS
+    const window = {
+      start_date: start,
+      end_date: end,
+      days: windowDates.length,
+      latest_data_fallback: latestDataFallback,
+      days_since_history: daysSinceHistory,
+    }
+    /** The days being forecast: tomorrow onwards */
+    const forecastDates = Array.from({ length: daysAhead }, (_, i) => shiftDate(today, i + 1))
 
     /** Daily counts for every day in the window, including days with no appointments */
     const dailySeries = async () => {
@@ -133,30 +159,49 @@ export async function GET(request: NextRequest) {
     }
 
     if (predictionType === 'extended_forecast') {
-      const { values } = await dailySeries()
+      const { dates, values } = await dailySeries()
       const hasHistory = values.some(v => v > 0)
       return NextResponse.json({
         type: 'extended_forecast',
-        forecast: hasHistory ? predictExtendedForecast(values, daysAhead) : null,
+        forecast: hasHistory
+          ? predictExtendedForecast(dates.map((date, i) => ({ date, count: values[i] })), forecastDates, applyTrend)
+          : null,
         window,
       })
     }
 
     if (predictionType === 'capacity_planning') {
-      const [{ values }, appointments] = await Promise.all([dailySeries(), analytics.getAppointments(filters)])
+      const [{ dates, values }, appointments, availability] = await Promise.all([
+        dailySeries(),
+        analytics.getAppointments(filters),
+        analytics.getWeeklyAvailability(),
+      ])
       if (!values.some(v => v > 0)) {
-        return NextResponse.json({ type: 'capacity_planning', recommendations: [], current_tutor_count: 0, window })
+        return NextResponse.json({ type: 'capacity_planning', recommendations: [], window })
       }
-      const forecast = predictExtendedForecast(values, daysAhead)
-      // Tutors who actually worked in the window (the tutors table also holds inactive tutors)
-      const activeTutors = new Set(appointments.map((apt: any) => apt.tutor_id).filter(Boolean)).size
-      const currentTutorCount = Math.max(1, activeTutors)
+      const forecast = predictExtendedForecast(dates.map((date, i) => ({ date, count: values[i] })), forecastDates, applyTrend)
+      // Average appointment length in the history window
+      const lengths = appointments.map((apt: any) => analytics.appointmentHours(apt)).filter(h => h > 0)
+      const avgAppointmentHours = lengths.length ? lengths.reduce((a, b) => a + b, 0) / lengths.length : 1
+      // Average scheduled hours per tutor on a working day (for weekdays with nobody scheduled)
+      const working = availability.byWeekday.filter(d => d.tutors > 0)
+      const avgHoursPerTutorDay = working.length
+        ? working.reduce((s, d) => s + d.hours, 0) / working.reduce((s, d) => s + d.tutors, 0)
+        : 0
       const recommendations = generateCapacityRecommendations(
-        forecast.daily_predictions.map(p => p.predicted),
-        forecast.daily_predictions.map(p => p.date),
-        currentTutorCount
+        forecast.daily_predictions.map(p => {
+          const day = availability.byWeekday[new Date(`${p.date}T00:00:00Z`).getUTCDay()]
+          return { date: p.date, predicted: p.predicted, scheduledTutors: day.tutors, scheduledHours: day.hours }
+        }),
+        avgAppointmentHours,
+        avgHoursPerTutorDay
       )
-      return NextResponse.json({ type: 'capacity_planning', recommendations, current_tutor_count: currentTutorCount, window })
+      return NextResponse.json({
+        type: 'capacity_planning',
+        recommendations,
+        avg_appointment_hours: Math.round(avgAppointmentHours * 100) / 100,
+        window,
+      })
     }
 
     if (predictionType === 'course_demand') {
@@ -189,13 +234,17 @@ export async function GET(request: NextRequest) {
 
     // tutor_workload: weekly appointment and hour totals per tutor across the window
     const weeks = Math.max(2, Math.ceil(windowDates.length / 7))
-    const [appointments, tutorsResult] = await Promise.all([
+    const [appointments, tutorsResult, availability] = await Promise.all([
       analytics.getAppointments(filters),
       supabase.from('tutors').select('tutor_id, tutor_name'),
+      analytics.getWeeklyAvailability(),
     ])
     const tutorNames = new Map((tutorsResult.data || []).map((t: any) => [t.tutor_id, t.tutor_name]))
     const dateIndex = new Map(windowDates.map((d, i) => [d, i]))
-    const tutors = new Map<string, { tutor_id: string; tutor_name: string; historical_appointments: number[]; historical_hours: number[] }>()
+    const tutors = new Map<
+      string,
+      { tutor_id: string; tutor_name: string; historical_appointments: number[]; historical_hours: number[]; weekly_available_hours: number }
+    >()
 
     appointments.forEach((apt: any) => {
       const date = String(apt.appointment_date || '').split('T')[0]
@@ -208,6 +257,7 @@ export async function GET(request: NextRequest) {
           tutor_name: tutorNames.get(apt.tutor_id) || apt.tutor_name || 'Unknown tutor',
           historical_appointments: new Array(weeks).fill(0),
           historical_hours: new Array(weeks).fill(0),
+          weekly_available_hours: availability.hoursByTutor.get(apt.tutor_id) || 0,
         }
         tutors.set(apt.tutor_id, entry)
       }

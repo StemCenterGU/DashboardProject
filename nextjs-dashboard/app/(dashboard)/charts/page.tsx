@@ -136,7 +136,7 @@ const CHART_TITLES: Record<string, string> = {
   capacity_planning: 'Capacity Planning',
   tutor_workload: 'Tutor Workload Prediction',
   peak_hours_enhanced: 'Peak Hours',
-  time_period_comparison: 'Last 7 Days vs Previous 7 Days',
+  time_period_comparison: 'Period vs Previous Period',
   tutor_comparison: 'Tutor Comparison',
   course_comparison: 'Course Comparison',
   day_hour_heatmap: 'Day x Hour Heatmap',
@@ -382,12 +382,9 @@ export default function ChartsPage() {
       } else if (COMPARISON_CHARTS.includes(selectedChart)) {
         const params = new URLSearchParams()
         if (selectedChart === 'time_period_comparison') {
-          // Last 7 days (including today) vs the 7 days before that
+          // The selected range vs the equally long period before it; with no range the
+          // server uses the latest week that has appointments
           params.set('type', 'time_period')
-          params.set('period1_start', daysAgo(13))
-          params.set('period1_end', daysAgo(7))
-          params.set('period2_start', daysAgo(6))
-          params.set('period2_end', daysAgo(0))
         } else if (selectedChart === 'tutor_comparison') {
           if (selectedTutors.length < 2) {
             throw new Error('Select at least 2 tutors in Filters to compare them.')
@@ -401,10 +398,8 @@ export default function ChartsPage() {
           params.set('type', 'courses')
           params.set('course_ids', selectedCourses.join(','))
         }
-        if (selectedChart !== 'time_period_comparison') {
-          if (dateFilters.start_date) params.set('start_date', dateFilters.start_date)
-          if (dateFilters.end_date) params.set('end_date', dateFilters.end_date)
-        }
+        if (dateFilters.start_date) params.set('start_date', dateFilters.start_date)
+        if (dateFilters.end_date) params.set('end_date', dateFilters.end_date)
         url = `/api/analytics/compare?${params.toString()}`
         kind = 'comparison'
       } else if (HEATMAP_CHARTS.includes(selectedChart)) {
@@ -964,7 +959,11 @@ export default function ChartsPage() {
       const pctChange: number | null = c.appointment_change_percentage ?? null
       const diff: number = c.appointment_difference ?? 0
       const changeColor = pctChange === null || pctChange === 0 ? 'text-foreground' : pctChange > 0 ? 'text-brand-700' : 'text-destructive'
-      const periods: [string, any][] = [['Previous 7 days', comparisonData.period1], ['Last 7 days', comparisonData.period2]]
+      const hasRange = Boolean(getDateRange().start_date || getDateRange().end_date)
+      const periods: [string, any][] = [
+        ['Previous period', comparisonData.period1],
+        [hasRange ? 'Selected period' : 'Latest week with appointments', comparisonData.period2],
+      ]
       return (
         <div className="space-y-4">
           <div className="grid gap-4 sm:grid-cols-2">
@@ -1025,8 +1024,17 @@ export default function ChartsPage() {
 
   const renderPrediction = () => {
     if (!phase3Data) return null
-    const windowNote = phase3Data.window
-      ? `Based on appointments from ${phase3Data.window.start_date} to ${phase3Data.window.end_date}`
+    const w = phase3Data.window
+    const windowNote = w
+      ? [
+          `Based on appointments from ${w.start_date} to ${w.end_date}.`,
+          w.latest_data_fallback
+            ? `Nothing was booked in the last 30 days, so this uses the 30 days up to the most recent appointment.`
+            : null,
+          (selectedChart === 'extended_forecast' || selectedChart === 'capacity_planning') && w.days_since_history > 7
+            ? `That history ended ${w.days_since_history} days ago, so the forecast repeats its weekly pattern without projecting a trend.`
+            : null,
+        ].filter(Boolean).join(' ')
       : null
     const noHistory = (
       <EmptyState
@@ -1051,7 +1059,7 @@ export default function ChartsPage() {
             </div>
             <div className="rounded-md border p-4">
               <p className="text-xs text-muted-foreground">Trend</p>
-              <p className="text-2xl font-semibold capitalize">{forecast.trend}</p>
+              <p className="text-2xl font-semibold capitalize">{forecast.trend_applied === false ? 'Not projected' : forecast.trend}</p>
             </div>
           </div>
           <div className="h-[300px]">
@@ -1145,7 +1153,8 @@ export default function ChartsPage() {
     return (
       <div className="space-y-3">
         <p className="text-sm text-muted-foreground">
-          {phase3Data.current_tutor_count} tutor{phase3Data.current_tutor_count === 1 ? '' : 's'} had appointments in the window. Capacity assumes 8 appointments per tutor per day.
+          Compares the forecast with the tutors on the weekly availability schedule for each day, at the average
+          appointment length in the history ({phase3Data.avg_appointment_hours ?? 1} h).
         </p>
         <div className="max-h-[480px] space-y-2 overflow-y-auto">
           {recs.map(rec => (
@@ -1169,12 +1178,12 @@ export default function ChartsPage() {
                   <p className="font-medium tabular-nums">{rec.predicted_appointments}</p>
                 </div>
                 <div>
-                  <p className="text-xs text-muted-foreground">Recommended tutors</p>
-                  <p className="font-medium tabular-nums">{rec.recommended_tutors}</p>
+                  <p className="text-xs text-muted-foreground">Tutors needed / scheduled</p>
+                  <p className="font-medium tabular-nums">{rec.recommended_tutors} / {rec.scheduled_tutors}</p>
                 </div>
                 <div>
                   <p className="text-xs text-muted-foreground">Utilization</p>
-                  <p className="font-medium tabular-nums">{rec.utilization_rate}%</p>
+                  <p className="font-medium tabular-nums">{rec.utilization_rate === null ? 'No one scheduled' : `${rec.utilization_rate}%`}</p>
                 </div>
               </div>
             </div>
@@ -1817,7 +1826,7 @@ export default function ChartsPage() {
                 <option value="peak_hours_enhanced">Peak Hours</option>
               </optgroup>
               <optgroup label="Comparisons">
-                <option value="time_period_comparison">Last 7 Days vs Previous 7 Days</option>
+                <option value="time_period_comparison">Period vs Previous Period</option>
                 <option value="tutor_comparison">Tutor Comparison</option>
                 <option value="course_comparison">Course Comparison</option>
               </optgroup>

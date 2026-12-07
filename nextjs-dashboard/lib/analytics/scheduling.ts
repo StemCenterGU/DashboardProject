@@ -204,6 +204,51 @@ export class SchedulingAnalytics {
     return new Map((data || []).map((t: any) => [t.tutor_id, t.tutor_name]))
   }
 
+  /** Date of the most recent real appointment on or before `onOrBefore` (YYYY-MM-DD), or null if none. */
+  async getLatestAppointmentDate(onOrBefore: string): Promise<string | null> {
+    const { data, error } = await this.supabase
+      .from('appointments')
+      .select('appointment_date')
+      .lte('appointment_date', onOrBefore)
+      .or('is_placeholder.is.null,is_placeholder.eq.false')
+      .order('appointment_date', { ascending: false })
+      .limit(1)
+    if (error) throw new Error(`Failed to find the latest appointment: ${error.message}`)
+    const value = data?.[0]?.appointment_date
+    return value ? String(value).split('T')[0] : null
+  }
+
+  /**
+   * The weekly tutor schedule (tutor_availability): per weekday (0 = Sunday) the tutors and hours
+   * on the schedule, and per tutor their total weekly hours.
+   */
+  async getWeeklyAvailability(): Promise<{
+    byWeekday: { tutors: number; hours: number }[]
+    hoursByTutor: Map<string, number>
+  }> {
+    const { data, error } = await this.supabase
+      .from('tutor_availability')
+      .select('tutor_id, day_of_week, start_time, end_time, is_available')
+    if (error) throw new Error(`Failed to load tutor availability: ${error.message}`)
+    const tutorsByDay = Array.from({ length: 7 }, () => new Set<string>())
+    const hoursByDay = new Array(7).fill(0)
+    const hoursByTutor = new Map<string, number>()
+    for (const slot of data || []) {
+      if (slot.is_available === false || !slot.tutor_id) continue
+      const day = Number(slot.day_of_week)
+      if (!Number.isInteger(day) || day < 0 || day > 6) continue
+      const hours = this.calculateDuration(slot.start_time, slot.end_time)
+      if (!(hours > 0)) continue
+      tutorsByDay[day].add(slot.tutor_id)
+      hoursByDay[day] += hours
+      hoursByTutor.set(slot.tutor_id, (hoursByTutor.get(slot.tutor_id) || 0) + hours)
+    }
+    return {
+      byWeekday: hoursByDay.map((hours, d) => ({ tutors: tutorsByDay[d].size, hours: round1(hours) })),
+      hoursByTutor,
+    }
+  }
+
   /**
    * Calculate duration in hours from start_time and end_time
    */

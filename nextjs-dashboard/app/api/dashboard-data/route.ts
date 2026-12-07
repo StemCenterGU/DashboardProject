@@ -27,7 +27,6 @@ export async function GET(request: NextRequest) {
 
     const summaryWithDefaults = {
       ...summary,
-      pending_confirmations: 0,
       active_tutors: summary.unique_tutors,
     }
 
