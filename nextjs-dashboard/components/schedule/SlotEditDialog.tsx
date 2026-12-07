@@ -1,12 +1,13 @@
 "use client"
 
 import { useState, useEffect } from "react"
-import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
-import { Select } from "@/components/ui/select"
 import { Loader2 } from "lucide-react"
+import { addMinutesClamped, timeToMinutes } from "@/lib/scheduleParser"
+import { DAY_OPTIONS } from "./SlotAddDialog"
 
 interface SlotEditDialogProps {
   open: boolean
@@ -26,15 +27,8 @@ interface SlotEditDialogProps {
   }) => Promise<void>
 }
 
-const DAY_OPTIONS = [
-  { value: 0, label: "Sunday" },
-  { value: 1, label: "Monday" },
-  { value: 2, label: "Tuesday" },
-  { value: 3, label: "Wednesday" },
-  { value: 4, label: "Thursday" },
-  { value: 5, label: "Friday" },
-  { value: 6, label: "Saturday" },
-]
+const SELECT_CLASS =
+  "w-full mt-1 h-10 rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background focus:outline-none focus:ring-2 focus:ring-ring"
 
 export function SlotEditDialog({ open, onOpenChange, slot, onSave }: SlotEditDialogProps) {
   const [dayOfWeek, setDayOfWeek] = useState(0)
@@ -43,72 +37,54 @@ export function SlotEditDialog({ open, onOpenChange, slot, onSave }: SlotEditDia
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
-  // Initialize form when slot changes
+  // Re-initialize every time the dialog opens, not only when the slot object changes
   useEffect(() => {
-    if (slot) {
+    if (slot && open) {
       setDayOfWeek(slot.dayOfWeek)
-      // Convert HH:MM:SS to HH:MM for input
       setStartTime(slot.startTime.substring(0, 5))
       setEndTime(slot.endTime.substring(0, 5))
       setError(null)
     }
-  }, [slot])
+  }, [slot, open])
 
-  // Auto-adjust end time to be 1 hour after start time
   const handleStartTimeChange = (newStartTime: string) => {
     setStartTime(newStartTime)
-
-    // Calculate end time (1 hour later)
     if (newStartTime) {
-      const [hours, minutes] = newStartTime.split(':').map(Number)
-      const endHours = hours + 1
-      const endMinutes = minutes
-
-      // Format as HH:MM
-      const newEndTime = `${String(endHours).padStart(2, '0')}:${String(endMinutes).padStart(2, '0')}`
-      setEndTime(newEndTime)
+      setEndTime(addMinutesClamped(newStartTime, 60))
     }
   }
 
+  const duration = startTime && endTime ? timeToMinutes(endTime) - timeToMinutes(startTime) : 0
+
   const handleSave = async () => {
-    if (!slot) return
-
+    if (!slot || loading) return
     setError(null)
+
+    if (!startTime || !endTime) {
+      setError("Please fill in all fields")
+      return
+    }
+    if (duration <= 0) {
+      setError("End time must be after start time")
+      return
+    }
+
+    const updates: { day_of_week?: number; start_time?: string; end_time?: string } = {}
+    if (dayOfWeek !== slot.dayOfWeek) updates.day_of_week = dayOfWeek
+    if (startTime !== slot.startTime.substring(0, 5)) updates.start_time = `${startTime}:00`
+    if (endTime !== slot.endTime.substring(0, 5)) updates.end_time = `${endTime}:00`
+
+    if (Object.keys(updates).length === 0) {
+      setError("No changes to save")
+      return
+    }
+
     setLoading(true)
-
     try {
-      // Check if duration is 1 hour (warning only)
-      const [startHours, startMinutes] = startTime.split(':').map(Number)
-      const [endHours, endMinutes] = endTime.split(':').map(Number)
-      const durationMinutes = (endHours * 60 + endMinutes) - (startHours * 60 + startMinutes)
-
-      if (durationMinutes !== 60) {
-        setError(`Warning: Slot duration is ${durationMinutes} minutes. Recommended duration is 60 minutes (1 hour).`)
-        // Don't return, just show warning but allow save
-      }
-
-      // Convert HH:MM to HH:MM:SS
-      const updates: any = {}
-      if (dayOfWeek !== slot.dayOfWeek) {
-        updates.day_of_week = dayOfWeek
-      }
-      if (startTime !== slot.startTime.substring(0, 5)) {
-        updates.start_time = `${startTime}:00`
-      }
-      if (endTime !== slot.endTime.substring(0, 5)) {
-        updates.end_time = `${endTime}:00`
-      }
-
-      if (Object.keys(updates).length === 0 && !error) {
-        setError("No changes detected")
-        setLoading(false)
-        return
-      }
-
       await onSave(slot.id, updates)
       onOpenChange(false)
     } catch (err: any) {
-      setError(err.message || "Failed to update slot")
+      setError(err?.message || "Failed to update slot")
     } finally {
       setLoading(false)
     }
@@ -117,80 +93,69 @@ export function SlotEditDialog({ open, onOpenChange, slot, onSave }: SlotEditDia
   if (!slot) return null
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={open} onOpenChange={(next) => !loading && onOpenChange(next)}>
       <DialogContent className="max-w-md">
         <DialogHeader>
-          <DialogTitle className="text-xl text-blue-700">Edit Time Slot</DialogTitle>
-          <p className="text-sm text-gray-600">Tutor: {slot.tutorName}</p>
+          <DialogTitle>Edit Time Slot</DialogTitle>
+          <DialogDescription>Tutor: {slot.tutorName}</DialogDescription>
         </DialogHeader>
 
         <div className="space-y-4">
-          {/* Day Selection */}
           <div>
-            <Label htmlFor="day">Day of Week</Label>
+            <Label htmlFor="edit-day">Day of week</Label>
             <select
-              id="day"
+              id="edit-day"
               value={dayOfWeek}
-              onChange={(e) => setDayOfWeek(parseInt(e.target.value))}
-              className="w-full mt-1 rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background focus:outline-none focus:ring-2 focus:ring-ring"
+              onChange={(e) => setDayOfWeek(parseInt(e.target.value, 10))}
+              className={SELECT_CLASS}
             >
               {DAY_OPTIONS.map((day) => (
-                <option key={day.value} value={day.value}>
-                  {day.label}
-                </option>
+                <option key={day.value} value={day.value}>{day.label}</option>
               ))}
             </select>
           </div>
 
-          {/* Start Time */}
-          <div>
-            <Label htmlFor="startTime">Start Time</Label>
-            <Input
-              id="startTime"
-              type="time"
-              value={startTime}
-              onChange={(e) => handleStartTimeChange(e.target.value)}
-              required
-            />
-            <p className="text-xs text-gray-500 mt-1">End time will auto-adjust to 1 hour later</p>
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <Label htmlFor="edit-start">Start time</Label>
+              <Input
+                id="edit-start"
+                type="time"
+                value={startTime}
+                onChange={(e) => handleStartTimeChange(e.target.value)}
+                className="mt-1"
+                required
+              />
+            </div>
+            <div>
+              <Label htmlFor="edit-end">End time</Label>
+              <Input
+                id="edit-end"
+                type="time"
+                value={endTime}
+                onChange={(e) => setEndTime(e.target.value)}
+                className="mt-1"
+                required
+              />
+            </div>
           </div>
+          <p className="text-xs text-muted-foreground">
+            Changing the start time moves the end time to one hour later
+            {duration > 0 && duration !== 60 ? ` (this slot is ${duration} minutes)` : ''}.
+          </p>
 
-          {/* End Time */}
-          <div>
-            <Label htmlFor="endTime">End Time</Label>
-            <Input
-              id="endTime"
-              type="time"
-              value={endTime}
-              onChange={(e) => setEndTime(e.target.value)}
-              required
-            />
-            <p className="text-xs text-gray-500 mt-1">Automatically set to 1 hour after start</p>
-          </div>
-
-          {/* Error Message */}
           {error && (
-            <div className="p-3 bg-red-50 border border-red-200 rounded-md">
-              <p className="text-sm text-red-600">{error}</p>
+            <div className="rounded-md border border-destructive/30 bg-destructive/10 p-3">
+              <p className="text-sm text-destructive">{error}</p>
             </div>
           )}
         </div>
 
         <DialogFooter className="gap-2">
-          <Button
-            type="button"
-            variant="outline"
-            onClick={() => onOpenChange(false)}
-            disabled={loading}
-          >
+          <Button type="button" variant="outline" onClick={() => onOpenChange(false)} disabled={loading}>
             Cancel
           </Button>
-          <Button
-            type="button"
-            onClick={handleSave}
-            disabled={loading}
-            className="bg-blue-600 hover:bg-blue-700"
-          >
+          <Button type="button" onClick={handleSave} disabled={loading}>
             {loading ? (
               <>
                 <Loader2 className="mr-2 h-4 w-4 animate-spin" />

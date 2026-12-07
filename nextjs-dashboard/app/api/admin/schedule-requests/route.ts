@@ -1,23 +1,25 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createServerClient } from '@/lib/supabase-server'
-import { requireAuth, hasPermissionCheck } from '@/lib/auth'
+import { requirePermission, authErrorStatus } from '@/lib/auth'
+import { serverError } from '@/app/api/schedule/_shared'
+
+const STATUS_FILTERS = ['pending', 'approved', 'rejected', 'all'] as const
 
 /**
  * GET /api/admin/schedule-requests
- * List all schedule change requests (admin only)
- * Query params: status (pending|all), search (tutor name), limit, offset
+ * List submitted schedule change requests (drafts are private to the tutor and never listed)
+ * Query params: status (pending|approved|rejected|all, default pending), search (tutor name), limit, offset
+ * Requires: VIEW_SCHEDULE_REQUESTS (admin, project manager)
  */
 export async function GET(request: NextRequest) {
-  let user
   try {
-    user = await requireAuth()
+    await requirePermission('VIEW_SCHEDULE_REQUESTS')
   } catch (error) {
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-  }
-
-  // Check admin permission
-  if (!hasPermissionCheck(user, 'VIEW_ALL_SCHEDULES')) {
-    return NextResponse.json({ error: 'Admin access required' }, { status: 403 })
+    const status = authErrorStatus(error)
+    return NextResponse.json(
+      { error: status === 401 ? 'Authentication required' : 'You do not have permission to view schedule requests' },
+      { status }
+    )
   }
 
   try {
@@ -27,12 +29,16 @@ export async function GET(request: NextRequest) {
     }
 
     const { searchParams } = new URL(request.url)
-    const statusFilter = searchParams.get('status') || 'pending'
-    const searchQuery = searchParams.get('search') || ''
-    const limit = parseInt(searchParams.get('limit') || '50')
-    const offset = parseInt(searchParams.get('offset') || '0')
+    const statusParam = searchParams.get('status') || 'pending'
+    if (!(STATUS_FILTERS as readonly string[]).includes(statusParam)) {
+      return NextResponse.json({ error: 'Invalid status filter' }, { status: 400 })
+    }
+    const searchQuery = (searchParams.get('search') || '').trim().slice(0, 100)
+    const limitRaw = parseInt(searchParams.get('limit') || '50', 10)
+    const offsetRaw = parseInt(searchParams.get('offset') || '0', 10)
+    const limit = Number.isFinite(limitRaw) ? Math.min(Math.max(limitRaw, 1), 200) : 50
+    const offset = Number.isFinite(offsetRaw) ? Math.max(offsetRaw, 0) : 0
 
-    // Build query
     let query = supabase
       .from('schedule_change_requests')
       .select(`
@@ -59,55 +65,52 @@ export async function GET(request: NextRequest) {
         ),
         schedule_change_slots (
           change_slot_id,
-          day_of_week,
-          start_time,
-          end_time,
           action
         )
       `, { count: 'exact' })
 
-    // Apply status filter
-    if (statusFilter !== 'all') {
-      query = query.eq('status', statusFilter)
+    if (statusParam === 'all') {
+      query = query.neq('status', 'draft')
+    } else {
+      query = query.eq('status', statusParam)
     }
 
-    // Apply search filter (tutor name)
     if (searchQuery) {
-      const { data: tutors } = await supabase
+      // Escape LIKE wildcards so the search is literal
+      const pattern = `%${searchQuery.replace(/[\\%_]/g, (c) => `\\${c}`)}%`
+      const { data: tutors, error: tutorError } = await supabase
         .from('tutors')
         .select('tutor_id')
-        .ilike('tutor_name', `%${searchQuery}%`)
+        .ilike('tutor_name', pattern)
 
-      if (tutors && tutors.length > 0) {
-        const tutorIds = tutors.map(t => t.tutor_id)
-        query = query.in('tutor_id', tutorIds)
-      } else {
-        // No matching tutors, return empty
-        return NextResponse.json({
-          requests: [],
-          total: 0,
-          limit,
-          offset,
-        })
+      if (tutorError) {
+        return serverError('Schedule requests tutor search error', tutorError, 'Failed to search requests')
       }
+      if (!tutors || tutors.length === 0) {
+        return NextResponse.json({ requests: [], total: 0, limit, offset })
+      }
+      query = query.in('tutor_id', tutors.map((t: { tutor_id: string }) => t.tutor_id))
     }
 
-    // Apply pagination and ordering
     const { data: requests, error, count } = await query
       .order('submitted_at', { ascending: false, nullsFirst: false })
       .order('created_at', { ascending: false })
       .range(offset, offset + limit - 1)
 
-    if (error) throw error
+    if (error) {
+      return serverError('Get schedule requests error', error, 'Failed to load schedule requests')
+    }
 
-    // Calculate change counts for each request
-    const requestsWithCounts = (requests || []).map(req => ({
-      ...req,
-      changeCount: req.schedule_change_slots?.length || 0,
-      addCount: req.schedule_change_slots?.filter((s: any) => s.action === 'add').length || 0,
-      deleteCount: req.schedule_change_slots?.filter((s: any) => s.action === 'delete').length || 0,
-      modifyCount: req.schedule_change_slots?.filter((s: any) => s.action === 'modify').length || 0,
-    }))
+    const requestsWithCounts = (requests || []).map((req: any) => {
+      const slots: Array<{ action: string }> = req.schedule_change_slots || []
+      return {
+        ...req,
+        changeCount: slots.length,
+        addCount: slots.filter(s => s.action === 'add').length,
+        deleteCount: slots.filter(s => s.action === 'delete').length,
+        modifyCount: slots.filter(s => s.action === 'modify').length,
+      }
+    })
 
     return NextResponse.json({
       requests: requestsWithCounts,
@@ -115,8 +118,7 @@ export async function GET(request: NextRequest) {
       limit,
       offset,
     })
-  } catch (error: any) {
-    console.error('Get schedule requests error:', error)
-    return NextResponse.json({ error: error.message }, { status: 500 })
+  } catch (error) {
+    return serverError('Get schedule requests error', error, 'Failed to load schedule requests')
   }
 }

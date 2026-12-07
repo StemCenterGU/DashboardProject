@@ -22,6 +22,54 @@ export interface ParseResult {
   warnings: string[]
 }
 
+/** Largest schedule file accepted (bytes). The real exports are well under 1 MB. */
+export const MAX_SCHEDULE_FILE_BYTES = 5 * 1024 * 1024
+
+/** File extensions accepted for schedule imports */
+export const SCHEDULE_FILE_EXTENSIONS = /\.(csv|xlsx|xls)$/i
+
+/** Most slots a single import may create (guards against malformed files) */
+export const MAX_IMPORT_SLOTS = 20000
+
+/**
+ * Normalize a time value ("9:00", "09:00", "09:00:00") to "HH:MM:SS".
+ * Returns null for anything that is not a valid 24-hour clock time.
+ */
+export function normalizeTime(value: unknown): string | null {
+  if (typeof value !== 'string') return null
+  const match = value.trim().match(/^(\d{1,2}):(\d{2})(?::(\d{2}))?$/)
+  if (!match) return null
+  const hours = Number(match[1])
+  const minutes = Number(match[2])
+  const seconds = match[3] ? Number(match[3]) : 0
+  if (hours > 23 || minutes > 59 || seconds > 59) return null
+  return `${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`
+}
+
+/** Minutes since midnight for an "HH:MM[:SS]" string */
+export function timeToMinutes(time: string): number {
+  const [hours, minutes] = time.split(':').map(Number)
+  return hours * 60 + minutes
+}
+
+/** True when day is an integer 0 (Sunday) through 6 (Saturday) */
+export function isValidDayOfWeek(day: unknown): day is number {
+  return typeof day === 'number' && Number.isInteger(day) && day >= 0 && day <= 6
+}
+
+/** True when two [start, end) time ranges overlap */
+export function timeRangesOverlap(startA: string, endA: string, startB: string, endB: string): boolean {
+  return timeToMinutes(startA) < timeToMinutes(endB) && timeToMinutes(endA) > timeToMinutes(startB)
+}
+
+/**
+ * Add minutes to an "HH:MM" time, clamped to 23:59 so it stays a valid clock time.
+ */
+export function addMinutesClamped(time: string, minutesToAdd: number): string {
+  const total = Math.min(timeToMinutes(time) + minutesToAdd, 23 * 60 + 59)
+  return `${String(Math.floor(total / 60)).padStart(2, '0')}:${String(total % 60).padStart(2, '0')}`
+}
+
 const DAY_MAP: Record<string, number> = {
   'sunday': 0,
   'monday': 1,
@@ -64,16 +112,19 @@ function parseTimeSlotCell(cellValue: string): { day: string; startTime: string;
 /**
  * Convert 12-hour time (08:00AM) to 24-hour format (08:00:00)
  */
-function convertTo24Hour(time12: string): string {
+function convertTo24Hour(time12: string): string | null {
   try {
     const timeStr = time12.trim().toUpperCase()
     const match = timeStr.match(/^(\d{1,2}):(\d{2})\s*(AM|PM)$/i)
 
-    if (!match) return '00:00:00' // Default fallback
+    // No silent midnight fallback: an unparseable time must be reported, not imported
+    if (!match) return null
 
     let hours = parseInt(match[1], 10)
     const minutes = match[2]
     const period = match[3].toUpperCase()
+
+    if (hours < 1 || hours > 12 || Number(minutes) > 59) return null
 
     // Convert to 24-hour
     if (period === 'PM' && hours !== 12) {
@@ -84,22 +135,23 @@ function convertTo24Hour(time12: string): string {
 
     return `${String(hours).padStart(2, '0')}:${minutes}:00`
   } catch (error) {
-    return '00:00:00'
+    return null
   }
 }
 
 /**
  * Extract tutor IDs from header row (row 1, starting from column 6)
  */
-function extractTutorIds(headerRow: any[]): string[] {
-  const tutors: string[] = []
+function extractTutorIds(headerRow: any[]): Array<string | null> {
+  // Keep one entry per column (null for blank headers) so column N always maps to
+  // the tutor in header column N, even when a header cell in the middle is empty
+  const tutors: Array<string | null> = []
 
   // Start from index 5 (column 6 in 1-indexed)
   for (let i = 5; i < headerRow.length; i++) {
     const cellValue = headerRow[i]
-    if (cellValue && typeof cellValue === 'string' && cellValue.trim() !== '') {
-      tutors.push(cellValue.trim())
-    }
+    const text = cellValue === null || cellValue === undefined ? '' : String(cellValue).trim()
+    tutors.push(text !== '' ? text : null)
   }
 
   return tutors
@@ -118,29 +170,51 @@ export async function parseScheduleFile(file: File): Promise<ParseResult> {
   }
 
   try {
+    if (!file || file.size === 0) {
+      result.errors.push('File is empty')
+      return result
+    }
+    if (file.size > MAX_SCHEDULE_FILE_BYTES) {
+      result.errors.push(`File is too large (max ${Math.round(MAX_SCHEDULE_FILE_BYTES / 1024 / 1024)} MB)`)
+      return result
+    }
+    if (file.name && !SCHEDULE_FILE_EXTENSIONS.test(file.name)) {
+      result.errors.push('Invalid file type. Only CSV and Excel files are supported.')
+      return result
+    }
+
     // Read file as array buffer
     const arrayBuffer = await file.arrayBuffer()
     const workbook = XLSX.read(arrayBuffer, { type: 'array' })
 
     // Get first sheet
     const firstSheetName = workbook.SheetNames[0]
-    const worksheet = workbook.Sheets[firstSheetName]
+    const worksheet = firstSheetName ? workbook.Sheets[firstSheetName] : undefined
+    if (!worksheet) {
+      result.errors.push('File has no sheets')
+      return result
+    }
 
     // Convert to JSON (array of arrays)
     const data: any[][] = XLSX.utils.sheet_to_json(worksheet, { header: 1 })
 
-    if (data.length === 0) {
+    if (data.length === 0 || !Array.isArray(data[0])) {
       result.errors.push('File is empty')
       return result
     }
 
     // Extract tutor IDs from row 1 (index 0)
     const tutorIds = extractTutorIds(data[0])
-    if (tutorIds.length === 0) {
-      result.errors.push('No tutor IDs found in header row')
+    const namedTutors = tutorIds.filter((t): t is string => t !== null)
+    if (namedTutors.length === 0) {
+      result.errors.push('No tutor usernames found in the header row (expected from column F onward)')
       return result
     }
-    result.tutors = tutorIds
+    result.tutors = [...new Set(namedTutors)]
+    if (data.length <= 13) {
+      result.errors.push('No schedule rows found (time slots are expected from row 14 onward)')
+      return result
+    }
 
     // Parse data rows (starting from row 14, index 13)
     let slotsFound = 0
@@ -170,13 +244,23 @@ export async function parseScheduleFile(file: File): Promise<ParseResult> {
       const startTime24 = convertTo24Hour(startTime)
       const endTime24 = convertTo24Hour(endTime)
 
+      if (!startTime24 || !endTime24) {
+        result.warnings.push(`Row ${rowIndex + 1}: Invalid time in "${firstCell}"`)
+        continue
+      }
+      if (timeToMinutes(endTime24) <= timeToMinutes(startTime24)) {
+        result.warnings.push(`Row ${rowIndex + 1}: End time is not after start time in "${firstCell}"`)
+        continue
+      }
+
       // Check each tutor column (starting from column 6, index 5)
       for (let colIndex = 5; colIndex < row.length && (colIndex - 5) < tutorIds.length; colIndex++) {
         const cellValue = row[colIndex]
 
-        // Only 'X' indicates availability
-        if (cellValue === 'X') {
+        // Only 'X' (any case, surrounding spaces ignored) indicates availability
+        if (typeof cellValue === 'string' && cellValue.trim().toUpperCase() === 'X') {
           const tutorId = tutorIds[colIndex - 5]
+          if (!tutorId) continue
           result.slots.push({
             tutorId,
             dayOfWeek,
@@ -199,11 +283,17 @@ export async function parseScheduleFile(file: File): Promise<ParseResult> {
     // Deduplicate - remove any duplicate slots
     result.slots = deduplicateSlots(result.slots)
 
+    if (result.slots.length > MAX_IMPORT_SLOTS) {
+      result.errors.push(`File contains too many slots (${result.slots.length}; max ${MAX_IMPORT_SLOTS})`)
+      return result
+    }
+
     result.success = true
     return result
 
   } catch (error: any) {
-    result.errors.push(`File parsing error: ${error.message}`)
+    result.errors.push('Could not read the file. Make sure it is a valid CSV or Excel schedule export.')
+    console.error('Schedule parse error:', error)
     return result
   }
 }
@@ -385,14 +475,16 @@ export function validateSlot(slot: ParsedSlot): { valid: boolean; error?: string
     return { valid: false, error: 'Invalid day of week' }
   }
 
-  // Basic time format validation
-  const timeRegex = /^\d{2}:\d{2}:\d{2}$/
-  if (!timeRegex.test(slot.startTime)) {
+  if (!normalizeTime(slot.startTime)) {
     return { valid: false, error: 'Invalid start time format' }
   }
 
-  if (!timeRegex.test(slot.endTime)) {
+  if (!normalizeTime(slot.endTime)) {
     return { valid: false, error: 'Invalid end time format' }
+  }
+
+  if (timeToMinutes(slot.endTime) <= timeToMinutes(slot.startTime)) {
+    return { valid: false, error: 'End time must be after start time' }
   }
 
   return { valid: true }

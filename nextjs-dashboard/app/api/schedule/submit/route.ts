@@ -1,18 +1,23 @@
-import { NextRequest, NextResponse } from 'next/server'
+import { NextResponse } from 'next/server'
 import { createServerClient, createAdminClient } from '@/lib/supabase-server'
 import { FULL_ACCESS_ROLES } from '@/lib/roles'
-import { requirePermission, getUserTutor } from '@/lib/auth'
+import { requirePermission, authErrorStatus } from '@/lib/auth'
+import { getOwnTutorIds, serverError } from '../_shared'
 
 /**
  * POST /api/schedule/submit
- * Submit draft schedule change request for admin approval
+ * Submit the caller's saved draft for admin approval
  */
-export async function POST(request: NextRequest) {
+export async function POST() {
   let user
   try {
     user = await requirePermission('SUBMIT_SCHEDULE_CHANGES')
   } catch (error) {
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+    const status = authErrorStatus(error)
+    return NextResponse.json(
+      { error: status === 401 ? 'Authentication required' : 'You do not have permission to submit schedule changes' },
+      { status }
+    )
   }
 
   try {
@@ -21,108 +26,118 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Database connection failed' }, { status: 500 })
     }
 
-    // Validate user_id
-    if (!user.user_id) {
-      console.error('POST submit: user_id is undefined', user)
-      return NextResponse.json({ error: 'Invalid user ID' }, { status: 400 })
+    const tutorId = (await getOwnTutorIds(user))[0]
+    if (!tutorId) {
+      return NextResponse.json({ error: 'No tutor profile is linked to your account' }, { status: 404 })
     }
 
-    // Get tutor info
-    const tutorInfo = await getUserTutor(user.user_id)
-    if (!tutorInfo) {
-      return NextResponse.json({ error: 'No tutor profile found' }, { status: 404 })
-    }
-
-    // Check if tutor already has a pending request
-    const { data: pendingRequest } = await supabase
+    const { data: pending, error: pendingError } = await supabase
       .from('schedule_change_requests')
-      .select('request_id, status')
-      .eq('tutor_id', tutorInfo.tutor_id)
+      .select('request_id')
+      .eq('tutor_id', tutorId)
       .eq('status', 'pending')
-      .single()
-
-    if (pendingRequest) {
+      .limit(1)
+    if (pendingError) {
+      return serverError('Submit pending lookup error', pendingError, 'Failed to submit request')
+    }
+    if (pending && pending.length > 0) {
       return NextResponse.json(
         {
-          error: 'You already have a pending request. Please wait for admin approval.',
-          requestId: pendingRequest.request_id
+          error: 'You already have a pending request. Please wait for admin review.',
+          requestId: pending[0].request_id,
         },
         { status: 409 }
       )
     }
 
-    // Get draft request
-    const { data: draftRequest, error: draftError } = await supabase
+    const { data: drafts, error: draftError } = await supabase
       .from('schedule_change_requests')
       .select('request_id')
-      .eq('tutor_id', tutorInfo.tutor_id)
+      .eq('tutor_id', tutorId)
       .eq('status', 'draft')
-      .single()
-
-    if (draftError || !draftRequest) {
+      .order('created_at', { ascending: false })
+      .limit(1)
+    if (draftError) {
+      return serverError('Submit draft lookup error', draftError, 'Failed to submit request')
+    }
+    const draft = drafts?.[0]
+    if (!draft) {
       return NextResponse.json(
         { error: 'No draft found. Please save your changes first.' },
         { status: 404 }
       )
     }
 
-    // Get draft slots count
-    const { count: slotsCount } = await supabase
+    const { count: slotsCount, error: countError } = await supabase
       .from('schedule_change_slots')
       .select('*', { count: 'exact', head: true })
-      .eq('request_id', draftRequest.request_id)
-
-    if (!slotsCount || slotsCount === 0) {
+      .eq('request_id', draft.request_id)
+    if (countError) {
+      return serverError('Submit count error', countError, 'Failed to submit request')
+    }
+    if (!slotsCount) {
       return NextResponse.json(
         { error: 'Draft has no changes. Please add some schedule changes first.' },
         { status: 400 }
       )
     }
 
-    // Update request status to pending
-    const { error: updateError } = await supabase
+    // Only flip a row that is still a draft (guards against a double submit)
+    const { data: updated, error: updateError } = await supabase
       .from('schedule_change_requests')
-      .update({
-        status: 'pending',
-        submitted_at: new Date().toISOString(),
-      })
-      .eq('request_id', draftRequest.request_id)
+      .update({ status: 'pending', submitted_at: new Date().toISOString() })
+      .eq('request_id', draft.request_id)
+      .eq('status', 'draft')
+      .select('request_id')
 
-    if (updateError) throw updateError
-
-    // Get all approvers (admins and project managers).
-    // Uses the admin client: tutors cannot read other users or write their notifications under RLS.
-    const adminClient = createAdminClient() ?? supabase
-    const { data: admins } = await adminClient
-      .from('users')
-      .select('user_id, email, full_name')
-      .in('role', FULL_ACCESS_ROLES)
-
-    // Create notifications for all admins
-    if (admins && admins.length > 0) {
-      const notifications = admins.map(admin => ({
-        user_id: admin.user_id,
-        type: 'schedule_submitted',
-        title: 'New Schedule Change Request',
-        message: `${tutorInfo.tutor_name} has submitted a schedule change request with ${slotsCount} change(s).`,
-        link: `/admin/schedule-requests/${draftRequest.request_id}`,
-        related_request_id: draftRequest.request_id,
-      }))
-
-      await adminClient.from('notifications').insert(notifications)
+    if (updateError) {
+      // Unique index idx_one_pending_per_tutor: another submit won the race
+      if (updateError.code === '23505') {
+        return NextResponse.json(
+          { error: 'You already have a pending request. Please wait for admin review.' },
+          { status: 409 }
+        )
+      }
+      return serverError('Submit update error', updateError, 'Failed to submit request')
+    }
+    if (!updated || updated.length === 0) {
+      return NextResponse.json({ error: 'This draft was already submitted.' }, { status: 409 })
     }
 
-    // TODO: Send email notifications to admins
-    // This can be implemented using Supabase Edge Functions or an email service
+    // Notify approvers. Admin client: tutors cannot read other users or write their
+    // notifications under RLS. A notification failure must not undo the submit.
+    try {
+      const adminClient = createAdminClient() ?? supabase
+      const [{ data: admins }, { data: tutor }] = await Promise.all([
+        adminClient.from('users').select('user_id').in('role', FULL_ACCESS_ROLES),
+        adminClient.from('tutors').select('tutor_name').eq('tutor_id', tutorId).maybeSingle(),
+      ])
+
+      if (admins && admins.length > 0) {
+        const tutorName = tutor?.tutor_name || user.full_name || user.email
+        const { error: notifyError } = await adminClient.from('notifications').insert(
+          admins.map((admin: { user_id: string }) => ({
+            user_id: admin.user_id,
+            type: 'schedule_submitted',
+            title: 'New Schedule Change Request',
+            message: `${tutorName} has submitted a schedule change request with ${slotsCount} change(s).`,
+            link: `/admin/schedule-requests/${draft.request_id}`,
+            related_request_id: draft.request_id,
+          }))
+        )
+        if (notifyError) console.error('Submit notification error:', notifyError)
+      }
+    } catch (notifyError) {
+      console.error('Submit notification error:', notifyError)
+    }
 
     return NextResponse.json({
       success: true,
-      requestId: draftRequest.request_id,
+      requestId: draft.request_id,
       message: 'Schedule change request submitted successfully',
       changeCount: slotsCount,
     })
-  } catch (error: any) {
-    console.error('Submit request error:', error)
-    return NextResponse.json({ error: error.message }, { status: 500 })
+  } catch (error) {
+    return serverError('Submit request error', error, 'Failed to submit request')
   }
 }

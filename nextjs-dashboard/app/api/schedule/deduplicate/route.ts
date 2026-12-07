@@ -1,11 +1,12 @@
 import { NextRequest, NextResponse } from "next/server"
 import { createServerClient, createAdminClient } from "@/lib/supabase-server"
-import { requirePermission } from "@/lib/auth"
+import { requirePermission, authErrorStatus } from "@/lib/auth"
+import { removeAvailability, serverError } from "../_shared"
 
 /**
  * Remove duplicate availability slots
  * POST /api/schedule/deduplicate
- * Requires: Authentication
+ * Requires: BULK_SCHEDULE_OPERATIONS (admin, project manager)
  *
  * Identifies and removes duplicate slots (same tutor, day, start time, end time)
  * Keeps only one instance of each unique slot
@@ -15,9 +16,10 @@ export async function POST(request: NextRequest) {
     // Require authentication
     await requirePermission("BULK_SCHEDULE_OPERATIONS")
   } catch (error) {
+    const status = authErrorStatus(error)
     return NextResponse.json(
-      { error: "Unauthorized - authentication required" },
-      { status: 401 }
+      { error: status === 401 ? "Authentication required" : "You do not have permission for bulk schedule operations" },
+      { status }
     )
   }
 
@@ -37,8 +39,7 @@ export async function POST(request: NextRequest) {
       .order("start_time")
 
     if (fetchError) {
-      console.error("Failed to fetch slots:", fetchError)
-      return NextResponse.json({ error: fetchError.message }, { status: 500 })
+      return serverError("Deduplicate fetch error", fetchError, "Failed to load schedules")
     }
 
     if (!allSlots || allSlots.length === 0) {
@@ -74,51 +75,30 @@ export async function POST(request: NextRequest) {
       })
     }
 
-    console.log(`Found ${duplicateIds.length} duplicate slots to remove`)
-    console.log(`First 5 IDs to delete:`, duplicateIds.slice(0, 5))
-
     // Use admin client to bypass RLS policies for deletions
     const adminClient = createAdminClient()
     if (!adminClient) {
+      console.error("Deduplicate: SUPABASE_SERVICE_ROLE_KEY is not configured")
       return NextResponse.json({
-        error: "Admin client not available - check SUPABASE_SERVICE_ROLE_KEY environment variable",
-        duplicatesFound: duplicateIds.length
+        error: "Server is not configured for bulk operations",
+        duplicatesFound: duplicateIds.length,
       }, { status: 500 })
     }
 
-    // Delete duplicates one by one for reliability
+    // Delete in batches; a batch blocked by references is hidden instead of deleted
     let deletedCount = 0
-    const errors: string[] = []
-
-    for (let i = 0; i < duplicateIds.length; i++) {
-      const id = duplicateIds[i]
-
-      if (i % 50 === 0) {
-        console.log(`Progress: ${i}/${duplicateIds.length} processed`)
-      }
-
-      // Try to delete using admin client (bypasses RLS)
-      const { data, error: deleteError } = await adminClient
-        .from("tutor_availability")
-        .delete()
-        .eq("availability_id", id)
-        .select()
-
-      if (deleteError) {
-        console.error(`Failed to delete slot ${id}:`, deleteError.message, deleteError)
-        errors.push(`Failed to delete slot ${id}: ${deleteError.message}`)
-      } else if (data && data.length > 0) {
-        deletedCount++
-        if (i < 3) {
-          console.log(`Successfully deleted slot ${id}`)
-        }
-      } else {
-        console.warn(`Delete returned no data for slot ${id}`)
-        errors.push(`Slot ${id} delete returned no data`)
+    let errorCount = 0
+    const BATCH = 200
+    for (let i = 0; i < duplicateIds.length; i += BATCH) {
+      const batch = duplicateIds.slice(i, i + BATCH)
+      try {
+        await removeAvailability(adminClient, batch)
+        deletedCount += batch.length
+      } catch (deleteError) {
+        console.error("Deduplicate batch error:", deleteError)
+        errorCount += batch.length
       }
     }
-
-    console.log(`Deletion complete: ${deletedCount} deleted, ${errors.length} errors`)
 
     const responseData = {
       success: deletedCount > 0,
@@ -129,23 +109,16 @@ export async function POST(request: NextRequest) {
       duplicatesFound: duplicateIds.length,
       totalSlots: allSlots.length,
       uniqueSlots: uniqueSlots.size,
-      errors: errors.length > 0 ? errors.slice(0, 10) : undefined, // Only show first 10 errors
-      errorCount: errors.length,
+      errorCount,
     }
 
-    console.log("Response:", responseData)
-
-    if (errors.length > 0 && deletedCount === 0) {
-      return NextResponse.json(responseData, { status: 500 })
+    if (errorCount > 0 && deletedCount === 0) {
+      return NextResponse.json({ ...responseData, error: "Failed to remove duplicates" }, { status: 500 })
     }
 
     return NextResponse.json(responseData)
 
-  } catch (error: any) {
-    console.error("Deduplication error:", error)
-    return NextResponse.json(
-      { error: "An error occurred while removing duplicates", details: error.message },
-      { status: 500 }
-    )
+  } catch (error) {
+    return serverError("Deduplication error", error, "An error occurred while removing duplicates")
   }
 }

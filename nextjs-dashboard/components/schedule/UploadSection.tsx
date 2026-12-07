@@ -24,6 +24,7 @@ export function UploadSection({ onUploadSuccess }: UploadSectionProps) {
   const handleDrag = (e: React.DragEvent) => {
     e.preventDefault()
     e.stopPropagation()
+    if (parsing || uploading) return
     if (e.type === "dragenter" || e.type === "dragover") {
       setDragActive(true)
     } else if (e.type === "dragleave") {
@@ -35,6 +36,7 @@ export function UploadSection({ onUploadSuccess }: UploadSectionProps) {
     e.preventDefault()
     e.stopPropagation()
     setDragActive(false)
+    if (parsing || uploading) return
 
     if (e.dataTransfer.files && e.dataTransfer.files[0]) {
       handleFileSelect(e.dataTransfer.files[0])
@@ -49,6 +51,8 @@ export function UploadSection({ onUploadSuccess }: UploadSectionProps) {
 
   const handleFileSelect = async (file: File) => {
     setError(null)
+    setParseResult(null)
+    setShowPreview(false)
     setSelectedFile(file)
 
     // Auto-parse the file
@@ -73,7 +77,7 @@ export function UploadSection({ onUploadSuccess }: UploadSectionProps) {
   }
 
   const handleConfirmUpload = async () => {
-    if (!selectedFile || !parseResult) return
+    if (!selectedFile || !parseResult || uploading) return
 
     setUploading(true)
     setError(null)
@@ -87,10 +91,14 @@ export function UploadSection({ onUploadSuccess }: UploadSectionProps) {
         body: formData,
       })
 
-      const data = await response.json()
+      const data = await response.json().catch(() => ({}))
 
       if (!response.ok) {
-        throw new Error(data.error || "Upload failed")
+        throw new Error(
+          response.status === 413
+            ? "File is too large"
+            : data.error || "Upload failed"
+        )
       }
 
       // Success
@@ -124,13 +132,23 @@ export function UploadSection({ onUploadSuccess }: UploadSectionProps) {
   return (
     <>
       <Card className="p-6">
-        <h2 className="text-xl font-semibold mb-4">Upload Schedule</h2>
+        <h2 className="text-lg font-semibold text-foreground mb-1">Upload Schedule</h2>
+        <p className="text-sm text-muted-foreground mb-4">Import availability from the WCOnline schedule export.</p>
 
         {/* Drag and Drop Zone */}
         <div
-          className={`border-2 border-dashed rounded-lg p-8 text-center transition-colors ${
-            dragActive ? "border-blue-500 bg-blue-50" : "border-gray-300 hover:border-gray-400"
-          }`}
+          role={selectedFile ? undefined : "button"}
+          tabIndex={selectedFile ? undefined : 0}
+          onClick={() => { if (!selectedFile) fileInputRef.current?.click() }}
+          onKeyDown={(e) => {
+            if (!selectedFile && (e.key === "Enter" || e.key === " ")) {
+              e.preventDefault()
+              fileInputRef.current?.click()
+            }
+          }}
+          className={`border-2 border-dashed rounded-md p-8 text-center transition-colors ${
+            dragActive ? "border-primary bg-brand-50" : "border-border hover:border-stone-400"
+          } ${selectedFile ? "" : "cursor-pointer"}`}
           onDragEnter={handleDrag}
           onDragLeave={handleDrag}
           onDragOver={handleDrag}
@@ -140,10 +158,10 @@ export function UploadSection({ onUploadSuccess }: UploadSectionProps) {
             // File selected
             <div className="space-y-4">
               <div className="flex items-center justify-center gap-3">
-                <FileSpreadsheet className="h-12 w-12 text-green-600" />
+                <FileSpreadsheet className="h-10 w-10 text-primary" />
                 <div className="text-left">
-                  <p className="font-semibold text-lg">{selectedFile.name}</p>
-                  <p className="text-sm text-gray-600">
+                  <p className="font-semibold text-foreground break-all">{selectedFile.name}</p>
+                  <p className="text-sm text-muted-foreground">
                     {(selectedFile.size / 1024).toFixed(2)} KB
                   </p>
                 </div>
@@ -151,6 +169,8 @@ export function UploadSection({ onUploadSuccess }: UploadSectionProps) {
                   variant="ghost"
                   size="sm"
                   onClick={handleRemoveFile}
+                  disabled={uploading}
+                  aria-label="Remove file"
                   className="ml-auto"
                 >
                   <X className="h-4 w-4" />
@@ -158,30 +178,35 @@ export function UploadSection({ onUploadSuccess }: UploadSectionProps) {
               </div>
 
               {parsing && (
-                <div className="flex items-center justify-center gap-2 text-blue-600">
+                <div className="flex items-center justify-center gap-2 text-muted-foreground">
                   <Loader2 className="h-4 w-4 animate-spin" />
                   <span>Parsing file...</span>
                 </div>
               )}
 
-              {parseResult && !parsing && parseResult.success && (
-                <div className="text-green-600">
-                  <p className="font-semibold">✓ File parsed successfully</p>
-                  <p className="text-sm">
-                    Found {parseResult.tutors.length} tutors, {parseResult.slots.length} slots
+              {parseResult && !parsing && parseResult.success && parseResult.slots.length > 0 && (
+                <div className="space-y-2">
+                  <p className="text-sm text-foreground">
+                    <span className="font-medium">Ready to import:</span>{' '}
+                    {parseResult.tutors.length} tutors, {parseResult.slots.length} slots
                   </p>
+                  {!showPreview && (
+                    <Button size="sm" onClick={() => setShowPreview(true)} disabled={uploading}>
+                      Review and import
+                    </Button>
+                  )}
                 </div>
               )}
             </div>
           ) : (
             // No file selected
             <div className="space-y-3">
-              <Upload className="h-16 w-16 text-gray-400 mx-auto" />
+              <Upload className="h-10 w-10 text-muted-foreground mx-auto" />
               <div>
-                <p className="text-lg font-semibold">Drop your schedule file here</p>
-                <p className="text-sm text-gray-600">or click to browse</p>
+                <p className="font-semibold text-foreground">Drop your schedule file here</p>
+                <p className="text-sm text-muted-foreground">or click to browse</p>
               </div>
-              <p className="text-xs text-gray-500">Supports CSV, XLS, and XLSX files</p>
+              <p className="text-xs text-muted-foreground">CSV, XLS or XLSX, up to 5 MB</p>
             </div>
           )}
 
@@ -191,6 +216,7 @@ export function UploadSection({ onUploadSuccess }: UploadSectionProps) {
             className="hidden"
             accept=".csv,.xlsx,.xls"
             onChange={handleChange}
+            onClick={(e) => e.stopPropagation()}
           />
         </div>
 
@@ -198,7 +224,7 @@ export function UploadSection({ onUploadSuccess }: UploadSectionProps) {
         {!selectedFile && (
           <Button
             onClick={() => fileInputRef.current?.click()}
-            className="mt-4 w-full bg-blue-600 hover:bg-blue-700"
+            className="mt-4 w-full"
           >
             <Upload className="mr-2 h-4 w-4" />
             Browse Files
@@ -207,18 +233,18 @@ export function UploadSection({ onUploadSuccess }: UploadSectionProps) {
 
         {/* Error Message */}
         {error && (
-          <div className="mt-4 p-4 bg-red-50 border border-red-200 rounded-md">
-            <p className="text-sm text-red-600">{error}</p>
+          <div className="mt-4 p-3 bg-destructive/10 border border-destructive/30 rounded-md">
+            <p className="text-sm text-destructive">{error}</p>
           </div>
         )}
 
         {/* Info */}
-        <div className="mt-4 p-4 bg-blue-50 border border-blue-200 rounded-md">
-          <p className="text-sm text-blue-800 font-semibold">Import Behavior:</p>
-          <ul className="text-xs text-blue-700 mt-1 list-disc list-inside">
+        <div className="mt-4 p-4 bg-muted/50 border border-border rounded-md">
+          <p className="text-sm text-foreground font-medium">How importing works</p>
+          <ul className="text-xs text-muted-foreground mt-1 list-disc list-inside space-y-0.5">
             <li>Schedules will be replaced for tutors found in the file</li>
             <li>Other tutors' schedules will not be affected</li>
-            <li>Only cells marked with 'X' are imported as available slots</li>
+            <li>Only cells marked with an X are imported as available slots</li>
           </ul>
         </div>
       </Card>

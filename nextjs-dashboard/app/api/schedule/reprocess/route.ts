@@ -1,20 +1,22 @@
 import { NextRequest, NextResponse } from "next/server"
 import { createServerClient, createAdminClient } from "@/lib/supabase-server"
-import { requirePermission } from "@/lib/auth"
+import { requirePermission, authErrorStatus } from "@/lib/auth"
+import { removeAvailability, serverError } from "../_shared"
 
 /**
  * Re-process existing schedules to break down slots into 1-hour chunks
  * POST /api/schedule/reprocess
- * Requires: Authentication
+ * Requires: BULK_SCHEDULE_OPERATIONS (admin, project manager)
  */
 export async function POST(request: NextRequest) {
   try {
     // Require authentication
     await requirePermission("BULK_SCHEDULE_OPERATIONS")
   } catch (error) {
+    const status = authErrorStatus(error)
     return NextResponse.json(
-      { error: "Unauthorized - authentication required" },
-      { status: 401 }
+      { error: status === 401 ? "Authentication required" : "You do not have permission for bulk schedule operations" },
+      { status }
     )
   }
 
@@ -27,9 +29,8 @@ export async function POST(request: NextRequest) {
     // Use admin client for deletions/insertions to bypass RLS
     const adminClient = createAdminClient()
     if (!adminClient) {
-      return NextResponse.json({
-        error: "Admin client not available - check SUPABASE_SERVICE_ROLE_KEY environment variable"
-      }, { status: 500 })
+      console.error("Reprocess: SUPABASE_SERVICE_ROLE_KEY is not configured")
+      return NextResponse.json({ error: "Server is not configured for bulk operations" }, { status: 500 })
     }
 
     // Get all availability slots
@@ -39,8 +40,7 @@ export async function POST(request: NextRequest) {
       .eq("is_available", true)
 
     if (fetchError) {
-      console.error("Failed to fetch slots:", fetchError)
-      return NextResponse.json({ error: fetchError.message }, { status: 500 })
+      return serverError("Reprocess fetch error", fetchError, "Failed to load schedules")
     }
 
     if (!allSlots || allSlots.length === 0) {
@@ -61,7 +61,6 @@ export async function POST(request: NextRequest) {
 
       // Only process slots LONGER than 60 minutes (not equal to 60)
       if (duration > 60) {
-        console.log(`Processing slot ${slot.availability_id}: ${slot.start_time} - ${slot.end_time} (${duration} min)`)
 
         // Break into 1-hour chunks
         const chunks = breakIntoHourlyChunks(
@@ -83,18 +82,6 @@ export async function POST(request: NextRequest) {
           continue
         }
 
-        // Delete the original slot using admin client (bypasses RLS)
-        const { error: deleteError } = await adminClient
-          .from("tutor_availability")
-          .delete()
-          .eq("availability_id", slot.availability_id)
-
-        if (deleteError) {
-          console.error(`Failed to delete slot ${slot.availability_id}:`, deleteError)
-          errors.push(`Failed to delete slot ${slot.availability_id}`)
-          continue
-        }
-
         // Check if any of these chunks already exist (safety check)
         const newChunks: any[] = []
         for (const chunk of validChunks) {
@@ -110,31 +97,33 @@ export async function POST(request: NextRequest) {
 
           if (!existing || existing.length === 0) {
             newChunks.push(chunk)
-          } else {
-            console.log(`Chunk already exists, skipping: ${chunk.start_time} - ${chunk.end_time}`)
           }
         }
 
-        if (newChunks.length === 0) {
-          console.log(`All chunks for slot ${slot.availability_id} already exist, skipping`)
-          processedCount++
-          continue
+        // Insert the new 1-hour chunks BEFORE removing the original, so a failed insert
+        // never loses availability (admin client bypasses RLS)
+        if (newChunks.length > 0) {
+          const { error: insertError } = await adminClient
+            .from("tutor_availability")
+            .insert(newChunks)
+
+          if (insertError) {
+            console.error(`Failed to insert chunks for slot ${slot.availability_id}:`, insertError)
+            errors.push(`Failed to insert chunks for slot ${slot.availability_id}`)
+            continue
+          }
         }
 
-        // Insert new 1-hour chunks using admin client (bypasses RLS)
-        const { error: insertError } = await adminClient
-          .from("tutor_availability")
-          .insert(newChunks)
-
-        if (insertError) {
-          console.error(`Failed to insert chunks for slot ${slot.availability_id}:`, insertError)
-          errors.push(`Failed to insert chunks for slot ${slot.availability_id}`)
+        try {
+          await removeAvailability(adminClient, [slot.availability_id])
+        } catch (deleteError) {
+          console.error(`Failed to remove slot ${slot.availability_id}:`, deleteError)
+          errors.push(`Failed to remove original slot ${slot.availability_id}`)
           continue
         }
 
         processedCount++
         newSlotsCount += newChunks.length
-        console.log(`Successfully processed slot ${slot.availability_id} into ${newChunks.length} new chunks (${validChunks.length - newChunks.length} already existed)`)
       } else {
         skippedCount++
       }
@@ -152,6 +141,7 @@ export async function POST(request: NextRequest) {
     if (errors.length > 0) {
       return NextResponse.json({
         success: false,
+        error: `${errors.length} slot(s) failed to process`,
         message: "Some slots failed to process",
         slotsProcessed: processedCount,
         newSlotsCreated: newSlotsCount,
@@ -169,12 +159,8 @@ export async function POST(request: NextRequest) {
       errors: errors.length > 0 ? errors : undefined,
     })
 
-  } catch (error: any) {
-    console.error("Re-process error:", error)
-    return NextResponse.json(
-      { error: "An error occurred while re-processing schedules", details: error.message },
-      { status: 500 }
-    )
+  } catch (error) {
+    return serverError("Re-process error", error, "An error occurred while re-processing schedules")
   }
 }
 

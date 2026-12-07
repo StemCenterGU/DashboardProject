@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server"
 import { createServerClient } from "@/lib/supabase-server"
-import { requireAuth, getUserTutor, hasPermissionCheck } from "@/lib/auth"
+import { requirePermission, hasPermissionCheck, authErrorStatus } from "@/lib/auth"
+import { getOwnTutorIds, serverError } from "./_shared"
 
 const DAY_NAMES = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday']
 
@@ -8,24 +9,23 @@ const DAY_NAMES = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Frid
  * Get tutor availability schedules
  * GET /api/schedule
  * Query parameters:
- * - viewMode: 'own' | 'all' (default: based on role and permissions)
- * - role: filter by tutor role (e.g., 'lead_tutor')
+ * - viewMode: 'own' | 'all' (default: 'all' for oversight roles, 'own' otherwise)
+ * - role: filter by the tutor's position in the tutors table (e.g. 'lead_tutor'), 'all' view only
  *
- * Requires: Authentication
- * - Regular tutors: Can only view their own schedule (viewMode=own)
- * - Lead tutors/managers: Can toggle between own and all schedules
+ * Requires: VIEW_OWN_SCHEDULE (staff). 'all' also requires VIEW_ALL_SCHEDULES.
  *
- * Returns schedules grouped by tutor and day
+ * Returns schedules grouped by tutor and day, plus the caller's own tutor ids so the
+ * UI only offers edit controls the API will accept.
  */
 export async function GET(request: NextRequest) {
   let user
   try {
-    // Require authentication
-    user = await requireAuth()
+    user = await requirePermission('VIEW_OWN_SCHEDULE')
   } catch (error) {
+    const status = authErrorStatus(error)
     return NextResponse.json(
-      { error: "Unauthorized - authentication required" },
-      { status: 401 }
+      { error: status === 401 ? "Authentication required" : "You do not have access to schedules" },
+      { status }
     )
   }
 
@@ -35,56 +35,46 @@ export async function GET(request: NextRequest) {
       return NextResponse.json({ error: "Database connection failed" }, { status: 500 })
     }
 
-    // Get query parameters
     const { searchParams } = new URL(request.url)
     const roleFilter = searchParams.get('role')
-    const viewMode = searchParams.get('viewMode') as 'own' | 'all' | null
+    const viewModeParam = searchParams.get('viewMode')
+    const viewMode = viewModeParam === 'own' || viewModeParam === 'all' ? viewModeParam : null
 
-    // Determine if user can view all schedules
     const canViewAll = hasPermissionCheck(user, 'VIEW_ALL_SCHEDULES')
+    const canEditAll = hasPermissionCheck(user, 'EDIT_ALL_SCHEDULES')
+    const ownTutorIds = await getOwnTutorIds(user)
 
-    // Determine which schedules to show
-    let filterByTutorId: string | null = null
-
-    if (viewMode === 'own' || (!viewMode && !canViewAll)) {
-      // User wants to see their own schedule OR is a regular tutor (default behavior)
-      const tutorInfo = await getUserTutor(user.user_id)
-
-      if (!tutorInfo) {
-        return NextResponse.json(
-          {
-            error: "No tutor profile found for this user",
-            schedules: [],
-            totalTutors: 0,
-            totalSlots: 0,
-            viewMode: 'own'
-          },
-          { status: 200 }
-        )
-      }
-
-      filterByTutorId = tutorInfo.tutor_id
-    } else if (viewMode === 'all') {
-      // User explicitly requested all schedules
-      if (!canViewAll) {
-        return NextResponse.json(
-          { error: "Permission denied - cannot view all schedules" },
-          { status: 403 }
-        )
-      }
-      // filterByTutorId remains null - show all tutors
+    if (viewMode === 'all' && !canViewAll) {
+      return NextResponse.json(
+        { error: "Permission denied - cannot view all schedules" },
+        { status: 403 }
+      )
     }
-    // else: canViewAll is true and no viewMode specified - default to showing all
 
-    // Get availability (filtered by tutor if needed)
+    const showOwn = viewMode === 'own' || (!viewMode && !canViewAll)
+
+    if (showOwn && ownTutorIds.length === 0) {
+      return NextResponse.json({
+        schedules: [],
+        totalTutors: 0,
+        totalSlots: 0,
+        viewMode: 'own',
+        canViewAll,
+        canEditAll,
+        ownTutorIds,
+        noTutorProfile: true,
+        message: "No tutor profile is linked to your account",
+      })
+    }
+
+    // Availability
     let availabilityQuery = supabase
       .from("tutor_availability")
-      .select("*")
+      .select("availability_id, tutor_id, day_of_week, start_time, end_time, created_at, updated_at")
       .eq("is_available", true)
 
-    // Apply tutor filter if viewing own schedule
-    if (filterByTutorId) {
-      availabilityQuery = availabilityQuery.eq("tutor_id", filterByTutorId)
+    if (showOwn) {
+      availabilityQuery = availabilityQuery.in("tutor_id", ownTutorIds)
     }
 
     const { data: availability, error: availError } = await availabilityQuery
@@ -93,88 +83,59 @@ export async function GET(request: NextRequest) {
       .order("start_time")
 
     if (availError) {
-      console.error("Availability query error:", availError)
-      return NextResponse.json({ error: availError.message }, { status: 500 })
+      return serverError("Availability query error", availError, "Failed to load schedules")
     }
 
-    // Get tutors (with optional filters)
+    // Tutors
     let tutorsQuery = supabase
       .from("tutors")
       .select("tutor_id, tutor_name, username, role")
+      .order("tutor_name")
 
-    // Apply tutor filter if viewing own schedule
-    if (filterByTutorId) {
-      tutorsQuery = tutorsQuery.eq("tutor_id", filterByTutorId)
-    }
-
-    // Apply role filter if provided (for viewing all schedules)
-    if (roleFilter && !filterByTutorId) {
+    if (showOwn) {
+      tutorsQuery = tutorsQuery.in("tutor_id", ownTutorIds)
+    } else if (roleFilter) {
       tutorsQuery = tutorsQuery.eq("role", roleFilter)
     }
 
     const { data: tutors, error: tutorsError } = await tutorsQuery
 
     if (tutorsError) {
-      console.error("Tutors query error:", tutorsError)
-      return NextResponse.json(
-        { error: "Failed to fetch tutor information", details: tutorsError.message },
-        { status: 500 }
-      )
+      return serverError("Tutors query error", tutorsError, "Failed to load tutor information")
     }
 
-    if (!tutors || tutors.length === 0) {
-      console.warn("No tutors found in database")
-      return NextResponse.json(
-        { error: "No tutors found", schedules: [], totalTutors: 0, totalSlots: 0 },
-        { status: 200 }
-      )
-    }
-
-    // Create tutor lookup map (name and role)
-    const tutorMap: Record<string, string> = {}
-    const tutorRoleMap: Record<string, string> = {}
-    for (const tutor of tutors) {
-      tutorMap[tutor.tutor_id] = tutor.tutor_name
-      tutorRoleMap[tutor.tutor_id] = tutor.role || 'tutor'
-    }
-
-    // Validate all tutor_ids in availability exist in tutors table
-    const availabilityTutorIds = [...new Set((availability || []).map(a => a.tutor_id))]
-    const missingTutors = availabilityTutorIds.filter(id => !tutorMap[id])
-
-    if (missingTutors.length > 0) {
-      console.warn(`Warning: ${missingTutors.length} availability records have no matching tutor:`, missingTutors)
+    const tutorMap: Record<string, { name: string; role: string }> = {}
+    for (const tutor of tutors || []) {
+      tutorMap[tutor.tutor_id] = { name: tutor.tutor_name, role: tutor.role || 'tutor' }
     }
 
     // Group by tutor, then by day
     const grouped: Record<string, any> = {}
+    let totalSlots = 0
 
     for (const slot of availability || []) {
-      const tutorId = slot.tutor_id
+      const tutor = tutorMap[slot.tutor_id]
+      // Skip availability for tutors outside the filtered list (or orphaned rows)
+      if (!tutor) continue
 
-      // Skip availability for tutors not in our filtered list
-      if (!tutorMap[tutorId]) {
-        continue
-      }
+      const dayName = DAY_NAMES[slot.day_of_week]
+      if (!dayName) continue
 
-      const tutorName = tutorMap[tutorId]
-      const dayName = DAY_NAMES[slot.day_of_week] || 'Unknown'
-
-      if (!grouped[tutorId]) {
-        grouped[tutorId] = {
-          tutorId,
-          tutorName,
-          role: tutorRoleMap[tutorId] || 'tutor',
+      if (!grouped[slot.tutor_id]) {
+        grouped[slot.tutor_id] = {
+          tutorId: slot.tutor_id,
+          tutorName: tutor.name,
+          role: tutor.role,
           days: {},
           totalSlots: 0,
         }
       }
 
-      if (!grouped[tutorId].days[dayName]) {
-        grouped[tutorId].days[dayName] = []
+      if (!grouped[slot.tutor_id].days[dayName]) {
+        grouped[slot.tutor_id].days[dayName] = []
       }
 
-      grouped[tutorId].days[dayName].push({
+      grouped[slot.tutor_id].days[dayName].push({
         id: slot.availability_id,
         dayOfWeek: slot.day_of_week,
         dayName,
@@ -184,47 +145,41 @@ export async function GET(request: NextRequest) {
         updatedAt: slot.updated_at,
       })
 
-      grouped[tutorId].totalSlots++
+      grouped[slot.tutor_id].totalSlots++
+      totalSlots++
     }
 
-    // Convert to array
     let schedules = Object.values(grouped)
 
-    // Special case: When viewing own schedule and tutor has 0 slots,
-    // create empty schedule structure with all 7 days
-    if (filterByTutorId && schedules.length === 0 && tutors && tutors.length > 0) {
-      const tutor = tutors[0] // We filtered to specific tutor, so only one exists
-      schedules = [{
-        tutorId: tutor.tutor_id,
-        tutorName: tutor.tutor_name,
-        role: tutor.role || 'tutor',
-        days: {
-          Sunday: [],
-          Monday: [],
-          Tuesday: [],
-          Wednesday: [],
-          Thursday: [],
-          Friday: [],
-          Saturday: []
-        },
-        totalSlots: 0,
-        isEmpty: true // Flag to indicate this is an empty template
-      }]
+    // Own view: always show the caller's tutor profile(s), even with zero slots,
+    // so they can add availability to an empty schedule
+    if (showOwn) {
+      for (const tutor of tutors || []) {
+        if (!grouped[tutor.tutor_id]) {
+          schedules.push({
+            tutorId: tutor.tutor_id,
+            tutorName: tutor.tutor_name,
+            role: tutor.role || 'tutor',
+            days: {},
+            totalSlots: 0,
+            isEmpty: true,
+          })
+        }
+      }
     }
+
+    schedules = schedules.sort((a: any, b: any) => String(a.tutorName).localeCompare(String(b.tutorName)))
 
     return NextResponse.json({
       schedules,
       totalTutors: schedules.length,
-      totalSlots: availability?.length || 0,
-      viewMode: filterByTutorId ? 'own' : 'all',
+      totalSlots,
+      viewMode: showOwn ? 'own' : 'all',
       canViewAll,
+      canEditAll,
+      ownTutorIds,
     })
-
-  } catch (error: any) {
-    console.error("Get schedules error:", error)
-    return NextResponse.json(
-      { error: "An error occurred while fetching schedules", details: error.message },
-      { status: 500 }
-    )
+  } catch (error) {
+    return serverError("Get schedules error", error, "An error occurred while fetching schedules")
   }
 }

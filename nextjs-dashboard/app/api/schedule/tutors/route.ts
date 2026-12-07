@@ -1,20 +1,21 @@
-import { NextRequest, NextResponse } from "next/server"
+import { NextResponse } from "next/server"
 import { createServerClient } from "@/lib/supabase-server"
-import { requireAuth } from "@/lib/auth"
+import { requirePermission, authErrorStatus } from "@/lib/auth"
+import { serverError } from "../_shared"
 
 /**
  * Get list of all tutors with schedule counts
  * GET /api/schedule/tutors
- * Requires: Authentication
+ * Requires: VIEW_ALL_SCHEDULES (student manager and above)
  */
-export async function GET(request: NextRequest) {
+export async function GET() {
   try {
-    // Require authentication
-    await requireAuth()
+    await requirePermission("VIEW_ALL_SCHEDULES")
   } catch (error) {
+    const status = authErrorStatus(error)
     return NextResponse.json(
-      { error: "Unauthorized - authentication required" },
-      { status: 401 }
+      { error: status === 401 ? "Authentication required" : "You do not have permission to view all tutors" },
+      { status }
     )
   }
 
@@ -24,7 +25,6 @@ export async function GET(request: NextRequest) {
       return NextResponse.json({ error: "Database connection failed" }, { status: 500 })
     }
 
-    // Get all tutors with availability count
     const { data: tutors, error } = await supabase
       .from("tutors")
       .select(`
@@ -35,10 +35,9 @@ export async function GET(request: NextRequest) {
       .order("tutor_name")
 
     if (error) {
-      return NextResponse.json({ error: error.message }, { status: 500 })
+      return serverError("Get tutors error", error, "Failed to load tutors")
     }
 
-    // Format response
     const formattedTutors = (tutors || []).map((tutor: any) => ({
       tutorId: tutor.tutor_id,
       tutorName: tutor.tutor_name,
@@ -49,12 +48,7 @@ export async function GET(request: NextRequest) {
       tutors: formattedTutors,
       total: formattedTutors.length,
     })
-
-  } catch (error: any) {
-    console.error("Get tutors error:", error)
-    return NextResponse.json(
-      { error: "An error occurred while fetching tutors", details: error.message },
-      { status: 500 }
-    )
+  } catch (error) {
+    return serverError("Get tutors error", error, "An error occurred while fetching tutors")
   }
 }

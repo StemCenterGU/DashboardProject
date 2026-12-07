@@ -1,567 +1,618 @@
 "use client"
 
-import { useState, useEffect } from "react"
+import { useState, useEffect, useMemo, useRef, useCallback } from "react"
+import { useRouter } from "next/navigation"
 import { UploadSection } from "@/components/schedule/UploadSection"
 import { TutorScheduleView } from "@/components/schedule/TutorScheduleView"
 import LeadTutorSchedulesView from "@/components/schedule/LeadTutorSchedulesView"
-import { DraftModeBanner } from "@/components/schedule/DraftModeBanner"
+import { DraftModeBanner, type DraftChange } from "@/components/schedule/DraftModeBanner"
 import { PendingRequestBanner } from "@/components/schedule/PendingRequestBanner"
 import { ApprovedNotificationModal } from "@/components/schedule/ApprovedNotificationModal"
 import { Input } from "@/components/ui/input"
-import { Loader2, Search, RefreshCw, Zap, Filter, User, Users, Edit } from "lucide-react"
+import { Card } from "@/components/ui/card"
+import { Loader2, Search, RefreshCw, Zap, Filter, User, Users, Pencil, AlertCircle, ClipboardList } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { useToast } from "@/components/ui/use-toast"
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs"
 import { useUser } from "@/contexts/AuthContext"
 import { hasPermission } from "@/lib/roles"
 
+interface ScheduleSlot {
+  id: string
+  dayOfWeek: number
+  dayName: string
+  startTime: string
+  endTime: string
+}
+
 interface TutorSchedule {
   tutorId: string
   tutorName: string
-  days: Record<string, any[]>
+  days: Record<string, ScheduleSlot[]>
   totalSlots: number
 }
 
+/** Show approval/rejection notices for requests reviewed within this window */
+const REVIEW_NOTICE_DAYS = 14
+
+function toDraftChanges(slots: any[] | undefined): DraftChange[] {
+  return (slots || []).map((s) => ({
+    action: s.action,
+    day_of_week: s.day_of_week,
+    start_time: s.start_time,
+    end_time: s.end_time,
+    original_slot_id: s.original_slot_id ?? null,
+  }))
+}
+
+async function readJsonSafe(response: Response): Promise<any> {
+  try {
+    return await response.json()
+  } catch {
+    return {}
+  }
+}
+
 export default function TutorSchedulesPage() {
-  const [schedules, setSchedules] = useState<TutorSchedule[]>([])
-  const [filteredSchedules, setFilteredSchedules] = useState<TutorSchedule[]>([])
-  const [loading, setLoading] = useState(true)
-  const [reprocessing, setReprocessing] = useState(false)
-  const [deduplicating, setDeduplicating] = useState(false)
-  const [searchQuery, setSearchQuery] = useState("")
-  const [activeTab, setActiveTab] = useState("accordion")
-  const [viewMode, setViewMode] = useState<'own' | 'all'>('own')
-  const [canViewAll, setCanViewAll] = useState(false)
-
-  // Draft mode states
-  const [draftMode, setDraftMode] = useState(false)
-  const [draftChanges, setDraftChanges] = useState<any[]>([])
-  const [currentRequest, setCurrentRequest] = useState<any>(null)
-  const [isSavingDraft, setIsSavingDraft] = useState(false)
-  const [isSubmitting, setIsSubmitting] = useState(false)
-  const [showApprovedModal, setShowApprovedModal] = useState(false)
-  const [approvedRequestData, setApprovedRequestData] = useState<any>(null)
-
+  const router = useRouter()
   const { toast } = useToast()
   const { user, role, isLoading: authLoading } = useUser()
 
-  // Check if user can view all schedules and ensure regular tutors only see accordion view
-  useEffect(() => {
-    if (role) {
-      const hasViewAllPermission = hasPermission(role, 'VIEW_ALL_SCHEDULES')
-      setCanViewAll(hasViewAllPermission)
-      // Default to 'all' for users with permission, 'own' for regular tutors
-      if (hasViewAllPermission) {
-        setViewMode('all')
-      }
-      // Force regular tutors to accordion view
-      if (role === 'tutor' && activeTab === 'excel') {
-        setActiveTab('accordion')
-      }
+  const perms = useMemo(() => {
+    const can = (p: Parameters<typeof hasPermission>[1]) => (role ? hasPermission(role, p) : false)
+    return {
+      viewOwn: can('VIEW_OWN_SCHEDULE'),
+      viewAll: can('VIEW_ALL_SCHEDULES'),
+      editOwn: can('EDIT_OWN_SCHEDULE'),
+      editAll: can('EDIT_ALL_SCHEDULES'),
+      upload: can('UPLOAD_CSV_SCHEDULES'),
+      bulk: can('BULK_SCHEDULE_OPERATIONS'),
+      draft: can('CREATE_SCHEDULE_DRAFT'),
+      submit: can('SUBMIT_SCHEDULE_CHANGES'),
+      viewRequests: can('VIEW_SCHEDULE_REQUESTS'),
     }
-  }, [role, activeTab])
+  }, [role])
 
-  // Fetch draft status on component mount
-  const fetchDraftStatus = async () => {
-    if (!user || !role || !hasPermission(role, 'CREATE_SCHEDULE_DRAFT')) return
+  // Schedules
+  const [schedules, setSchedules] = useState<TutorSchedule[]>([])
+  const [ownTutorIds, setOwnTutorIds] = useState<string[]>([])
+  const [noTutorProfile, setNoTutorProfile] = useState(false)
+  const [loading, setLoading] = useState(true)
+  const [loadError, setLoadError] = useState<string | null>(null)
+  const [searchQuery, setSearchQuery] = useState("")
+  const [activeTab, setActiveTab] = useState("accordion")
+  const [viewMode, setViewMode] = useState<'own' | 'all' | null>(null)
+  const [gridRefreshKey, setGridRefreshKey] = useState(0)
+  const [reprocessing, setReprocessing] = useState(false)
+  const [deduplicating, setDeduplicating] = useState(false)
+  const scheduleSeq = useRef(0)
 
+  // Draft / request workflow
+  const [draftMode, setDraftMode] = useState(false)
+  const [draftChanges, setDraftChanges] = useState<DraftChange[]>([])
+  const [savedSignature, setSavedSignature] = useState<string | null>(null)
+  const [currentRequest, setCurrentRequest] = useState<any>(null)
+  const [isSavingDraft, setIsSavingDraft] = useState(false)
+  const [isSubmitting, setIsSubmitting] = useState(false)
+  const [isDiscarding, setIsDiscarding] = useState(false)
+  const [showApprovedModal, setShowApprovedModal] = useState(false)
+  const [approvedRequestData, setApprovedRequestData] = useState<any>(null)
+
+  const hasPendingRequest = currentRequest?.status === 'pending'
+  const hasServerDraft = currentRequest?.status === 'draft'
+  const isDraftSaved = hasServerDraft && savedSignature === JSON.stringify(draftChanges)
+  const draftBusy = isSavingDraft || isSubmitting || isDiscarding
+
+  // Pick the default view once the role is known: everything for oversight roles, own otherwise
+  useEffect(() => {
+    if (role && viewMode === null) {
+      setViewMode(perms.viewAll ? 'all' : 'own')
+    }
+  }, [role, perms.viewAll, viewMode])
+
+  // The grid tab is only offered to oversight roles
+  useEffect(() => {
+    if (!perms.viewAll && activeTab === 'excel') setActiveTab('accordion')
+  }, [perms.viewAll, activeTab])
+
+  const fetchSchedules = useCallback(async (mode: 'own' | 'all') => {
+    const seq = ++scheduleSeq.current
+    setLoading(true)
+    setLoadError(null)
+    try {
+      const response = await fetch(`/api/schedule?viewMode=${mode}`)
+      const data = await readJsonSafe(response)
+      if (!response.ok) {
+        throw new Error(data.error || "Failed to load schedules")
+      }
+      // Ignore responses from a view the user has already switched away from
+      if (seq !== scheduleSeq.current) return
+      setSchedules(data.schedules || [])
+      setOwnTutorIds(data.ownTutorIds || [])
+      setNoTutorProfile(!!data.noTutorProfile)
+    } catch (error: any) {
+      if (seq !== scheduleSeq.current) return
+      setSchedules([])
+      setLoadError(error.message || "Failed to load schedules")
+    } finally {
+      if (seq === scheduleSeq.current) setLoading(false)
+    }
+  }, [])
+
+  const refreshSchedules = useCallback(() => {
+    if (viewMode) fetchSchedules(viewMode)
+  }, [viewMode, fetchSchedules])
+
+  const fetchDraftStatus = useCallback(async () => {
+    if (!perms.draft) return
     try {
       const response = await fetch('/api/schedule/draft')
-      if (!response.ok) {
-        if (response.status === 404) {
-          // No draft exists
+      const data = await readJsonSafe(response)
+      if (!response.ok) throw new Error(data.error || 'Failed to load your schedule request')
+
+      const request = data.request
+      setCurrentRequest(request)
+      if (request?.status === 'draft') {
+        const changes = toDraftChanges(request.schedule_change_slots)
+        setDraftChanges(changes)
+        setSavedSignature(JSON.stringify(changes))
+        setDraftMode(true)
+      } else {
+        setSavedSignature(null)
+        if (request?.status === 'pending') {
           setDraftMode(false)
-          setCurrentRequest(null)
           setDraftChanges([])
-          return
-        }
-        throw new Error('Failed to fetch draft status')
-      }
-
-      const data = await response.json()
-
-      if (data.request) {
-        setCurrentRequest(data.request)
-        setDraftChanges(data.request.schedule_change_slots || [])
-        setDraftMode(data.request.status === 'draft')
-
-        // Check if recently approved
-        if (data.request.status === 'approved' && !sessionStorage.getItem(`approved_shown_${data.request.request_id}`)) {
-          setApprovedRequestData(data.request)
-          setShowApprovedModal(true)
-          sessionStorage.setItem(`approved_shown_${data.request.request_id}`, 'true')
         }
       }
-    } catch (error: any) {
+
+      // One-time notice for a recently reviewed request
+      const reviewed = data.latestReviewed
+      if (reviewed?.reviewed_at && typeof window !== 'undefined') {
+        const ageDays = (Date.now() - new Date(reviewed.reviewed_at).getTime()) / 86_400_000
+        const key = `schedule_review_seen_${reviewed.request_id}`
+        if (ageDays <= REVIEW_NOTICE_DAYS && !window.localStorage.getItem(key)) {
+          window.localStorage.setItem(key, '1')
+          if (reviewed.status === 'approved') {
+            setApprovedRequestData(reviewed)
+            setShowApprovedModal(true)
+          } else if (reviewed.status === 'rejected') {
+            toast({
+              title: "Schedule change request rejected",
+              description: reviewed.rejection_reason || "Your request was not approved.",
+              variant: "destructive",
+            })
+          }
+        }
+      }
+    } catch (error) {
       console.error('Fetch draft status error:', error)
     }
+  }, [perms.draft, toast])
+
+  useEffect(() => {
+    if (!authLoading && user && viewMode && perms.viewOwn) {
+      fetchSchedules(viewMode)
+    }
+  }, [viewMode, authLoading, user, perms.viewOwn, fetchSchedules])
+
+  useEffect(() => {
+    if (!authLoading && user && perms.draft) {
+      fetchDraftStatus()
+    }
+  }, [authLoading, user, perms.draft, fetchDraftStatus])
+
+  // Warn before leaving with unsaved draft changes
+  useEffect(() => {
+    if (!draftMode || draftChanges.length === 0 || isDraftSaved) return
+    const handler = (e: BeforeUnloadEvent) => {
+      e.preventDefault()
+      e.returnValue = ''
+    }
+    window.addEventListener('beforeunload', handler)
+    return () => window.removeEventListener('beforeunload', handler)
+  }, [draftMode, draftChanges.length, isDraftSaved])
+
+  const filteredSchedules = useMemo(() => {
+    const query = searchQuery.trim().toLowerCase()
+    if (!query) return schedules
+    return schedules.filter((s) =>
+      s.tutorName.toLowerCase().includes(query) || s.tutorId.toLowerCase().includes(query)
+    )
+  }, [searchQuery, schedules])
+
+  const findSlot = useCallback((slotId: string) => {
+    for (const tutor of schedules) {
+      for (const daySlots of Object.values(tutor.days)) {
+        const slot = daySlots.find((s) => s.id === slotId)
+        if (slot) return { slot, tutorId: tutor.tutorId }
+      }
+    }
+    return null
+  }, [schedules])
+
+  const isOwnTutor = useCallback((tutorId: string) => ownTutorIds.includes(tutorId), [ownTutorIds])
+
+  // Which tutors' slots this user can change right now
+  const canEditTutor = useCallback((tutorId: string) => {
+    if (draftMode) return isOwnTutor(tutorId)
+    if (perms.editAll) return true
+    // While a request is pending, the tutor's own schedule is locked so it cannot drift from the request
+    return perms.editOwn && isOwnTutor(tutorId) && !hasPendingRequest
+  }, [draftMode, isOwnTutor, perms.editAll, perms.editOwn, hasPendingRequest])
+
+  const pendingSlotActions = useMemo(() => {
+    const map: Record<string, 'modify' | 'delete'> = {}
+    if (!draftMode) return map
+    for (const c of draftChanges) {
+      if (c.original_slot_id && (c.action === 'modify' || c.action === 'delete')) {
+        map[c.original_slot_id] = c.action
+      }
+    }
+    return map
+  }, [draftMode, draftChanges])
+
+  // Queue a change; a later change to the same slot replaces the earlier one
+  const queueChange = (change: DraftChange) => {
+    setDraftChanges((prev) => {
+      if (change.original_slot_id) {
+        return [...prev.filter((c) => c.original_slot_id !== change.original_slot_id), change]
+      }
+      return [...prev, change]
+    })
   }
 
-  // Enter draft mode
+  // ---------------------------------------------------------------------------
+  // Draft workflow
+  // ---------------------------------------------------------------------------
+
   const enterDraftMode = () => {
-    if (currentRequest && currentRequest.status === 'pending') {
+    if (hasPendingRequest) {
       toast({
-        title: "Cannot Edit",
-        description: "You have a pending request awaiting approval. Please wait for admin review.",
+        title: "Request already pending",
+        description: "You can make new changes after your pending request is reviewed.",
+        variant: "destructive",
+      })
+      return
+    }
+    if (ownTutorIds.length === 0) {
+      toast({
+        title: "No tutor profile",
+        description: "Your account is not linked to a tutor profile yet. Contact an administrator.",
         variant: "destructive",
       })
       return
     }
     setDraftMode(true)
-    setDraftChanges([])
+    if (!hasServerDraft) setDraftChanges([])
+    if (perms.viewAll && viewMode === 'all') setViewMode('own')
   }
 
-  // Save draft
-  const saveDraft = async () => {
-    if (draftChanges.length === 0) {
-      toast({
-        title: "No Changes",
-        description: "Make some changes to your schedule before saving.",
-        variant: "destructive",
-      })
-      return
-    }
-
-    setIsSavingDraft(true)
+  /** Save the draft on the server. Returns true on success. */
+  const persistDraft = async (): Promise<boolean> => {
     try {
       const response = await fetch('/api/schedule/draft', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ slots: draftChanges }),
       })
-
+      const data = await readJsonSafe(response)
       if (!response.ok) {
-        const data = await response.json()
         throw new Error(data.error || 'Failed to save draft')
       }
-
-      const data = await response.json()
-      setCurrentRequest(data.request)
-
-      toast({
-        title: "Draft Saved",
-        description: "Your changes have been saved as a draft.",
-      })
+      if (data.request) setCurrentRequest(data.request)
+      setSavedSignature(JSON.stringify(draftChanges))
+      return true
     } catch (error: any) {
-      toast({
-        title: "Error",
-        description: error.message,
-        variant: "destructive",
-      })
+      toast({ title: "Could not save draft", description: error.message, variant: "destructive" })
+      return false
+    }
+  }
+
+  const saveDraft = async () => {
+    if (draftBusy) return
+    if (draftChanges.length === 0) {
+      toast({ title: "No changes", description: "Make some changes to your schedule before saving." })
+      return
+    }
+    setIsSavingDraft(true)
+    try {
+      if (await persistDraft()) {
+        toast({ title: "Draft saved", description: "Your changes are saved. Submit them when you are ready." })
+      }
     } finally {
       setIsSavingDraft(false)
     }
   }
 
-  // Submit for approval
   const submitForApproval = async () => {
+    if (draftBusy) return
     if (draftChanges.length === 0) {
-      toast({
-        title: "No Changes",
-        description: "Make some changes to your schedule before submitting.",
-        variant: "destructive",
-      })
+      toast({ title: "No changes", description: "Make some changes to your schedule before submitting." })
       return
-    }
-
-    // Save draft first if not saved
-    if (!currentRequest) {
-      await saveDraft()
     }
 
     setIsSubmitting(true)
     try {
-      const response = await fetch('/api/schedule/submit', {
-        method: 'POST',
-      })
+      // Always submit exactly what is on screen
+      if (!isDraftSaved && !(await persistDraft())) return
 
+      const response = await fetch('/api/schedule/submit', { method: 'POST' })
+      const data = await readJsonSafe(response)
       if (!response.ok) {
-        const data = await response.json()
         throw new Error(data.error || 'Failed to submit for approval')
       }
 
-      const data = await response.json()
-
       toast({
-        title: "Submitted Successfully",
-        description: "Your schedule changes have been sent to admin for review.",
+        title: "Submitted for approval",
+        description: "An administrator will review your schedule changes.",
       })
-
-      // Refresh to show pending banner
-      await fetchDraftStatus()
       setDraftMode(false)
       setDraftChanges([])
+      setSavedSignature(null)
+      await fetchDraftStatus()
     } catch (error: any) {
-      toast({
-        title: "Error",
-        description: error.message,
-        variant: "destructive",
-      })
+      toast({ title: "Could not submit", description: error.message, variant: "destructive" })
+      fetchDraftStatus()
     } finally {
       setIsSubmitting(false)
     }
   }
 
-  // Discard draft
   const discardDraft = async () => {
-    if (!confirm('Are you sure you want to discard your draft changes? This cannot be undone.')) {
+    if (draftBusy) return
+    // Nothing saved and nothing changed: just leave draft mode
+    if (!hasServerDraft && draftChanges.length === 0) {
+      setDraftMode(false)
       return
     }
+    if (!confirm('Discard your draft changes? This cannot be undone.')) return
 
+    setIsDiscarding(true)
     try {
-      const response = await fetch('/api/schedule/draft', {
-        method: 'DELETE',
-      })
-
-      if (!response.ok) {
-        const data = await response.json()
-        throw new Error(data.error || 'Failed to discard draft')
+      if (hasServerDraft) {
+        const response = await fetch('/api/schedule/draft', { method: 'DELETE' })
+        const data = await readJsonSafe(response)
+        if (!response.ok) {
+          throw new Error(data.error || 'Failed to discard draft')
+        }
       }
-
       setDraftMode(false)
       setDraftChanges([])
+      setSavedSignature(null)
       setCurrentRequest(null)
-
-      toast({
-        title: "Draft Discarded",
-        description: "Your draft changes have been deleted.",
-      })
+      toast({ title: "Draft discarded" })
     } catch (error: any) {
-      toast({
-        title: "Error",
-        description: error.message,
-        variant: "destructive",
-      })
-    }
-  }
-
-  // Fetch schedules with viewMode parameter
-  const fetchSchedules = async () => {
-    setLoading(true)
-    try {
-      // Build API URL with viewMode parameter
-      const url = `/api/schedule?viewMode=${viewMode}`
-      const response = await fetch(url)
-
-      if (!response.ok) {
-        const errorData = await response.json()
-        throw new Error(errorData.error || errorData.details || "Failed to fetch schedules")
-      }
-
-      const data = await response.json()
-
-      console.log("Schedules fetched:", data) // Debug log
-
-      setSchedules(data.schedules || [])
-      setFilteredSchedules(data.schedules || [])
-
-      // Update canViewAll based on API response
-      if (data.canViewAll !== undefined) {
-        setCanViewAll(data.canViewAll)
-      }
-    } catch (error: any) {
-      console.error("Fetch schedules error:", error) // Debug log
-      toast({
-        title: "Error Loading Schedules",
-        description: error.message || "Failed to load schedules",
-        variant: "destructive",
-      })
+      toast({ title: "Could not discard draft", description: error.message, variant: "destructive" })
     } finally {
-      setLoading(false)
+      setIsDiscarding(false)
     }
   }
 
-  // Fetch schedules and draft status when viewMode changes
-  useEffect(() => {
-    if (!authLoading && user) {
-      fetchSchedules()
-      fetchDraftStatus()
-    }
-  }, [viewMode, authLoading, user])
+  // ---------------------------------------------------------------------------
+  // Slot edits (direct, or queued into the draft)
+  // ---------------------------------------------------------------------------
 
-  // Filter schedules by search query
-  useEffect(() => {
-    if (!searchQuery.trim()) {
-      setFilteredSchedules(schedules)
-    } else {
-      const query = searchQuery.toLowerCase()
-      setFilteredSchedules(
-        schedules.filter((schedule) =>
-          schedule.tutorName.toLowerCase().includes(query) ||
-          schedule.tutorId.toLowerCase().includes(query)
-        )
-      )
-    }
-  }, [searchQuery, schedules])
-
-  // Handle upload success
-  const handleUploadSuccess = (responseData?: any) => {
-    let description = "Schedule uploaded successfully"
-
-    if (responseData) {
-      const parts = []
-      if (responseData.tutorsMatched > 0) {
-        parts.push(`${responseData.tutorsMatched} tutor(s) matched`)
-      }
-      if (responseData.tutorsCreated > 0) {
-        parts.push(`${responseData.tutorsCreated} new tutor(s) created`)
-      }
-      if (responseData.slotsCreated > 0) {
-        parts.push(`${responseData.slotsCreated} slot(s) imported`)
-      }
-      if (parts.length > 0) {
-        description = parts.join(", ")
-      }
-    }
-
-    toast({
-      title: "Success",
-      description,
-    })
-    fetchSchedules()
-  }
-
-  // Handle edit slot
+  // Edit dialog shows errors inline, so this only throws
   const handleEditSlot = async (slotId: string, updates: any) => {
-    // If in draft mode, add to draft changes instead of directly updating
     if (draftMode) {
-      const newChange = {
+      const found = findSlot(slotId)
+      if (!found || !isOwnTutor(found.tutorId)) {
+        throw new Error("You can only change your own schedule")
+      }
+      queueChange({
         action: 'modify',
         original_slot_id: slotId,
-        day_of_week: updates.day_of_week,
-        start_time: updates.start_time,
-        end_time: updates.end_time,
-      }
-      setDraftChanges([...draftChanges, newChange])
-
-      toast({
-        title: "Change Added to Draft",
-        description: "Remember to save your draft or submit for approval.",
+        day_of_week: updates.day_of_week ?? found.slot.dayOfWeek,
+        start_time: updates.start_time ?? found.slot.startTime,
+        end_time: updates.end_time ?? found.slot.endTime,
       })
       return
     }
 
-    // Otherwise, update directly (for admins/managers editing all schedules)
-    try {
-      const response = await fetch(`/api/schedule/slot/${slotId}`, {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(updates),
-      })
-
-      if (!response.ok) {
-        const data = await response.json()
-        throw new Error(data.error || "Failed to update slot")
-      }
-
-      toast({
-        title: "Success",
-        description: "Time slot updated successfully",
-      })
-      fetchSchedules()
-    } catch (error: any) {
-      toast({
-        title: "Error",
-        description: error.message,
-        variant: "destructive",
-      })
-      throw error
+    const response = await fetch(`/api/schedule/slot/${slotId}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(updates),
+    })
+    const data = await readJsonSafe(response)
+    if (!response.ok) {
+      throw new Error(data.error || "Failed to update slot")
     }
+    toast({ title: "Slot updated" })
+    refreshSchedules()
   }
 
-  // Handle delete slot
   const handleDeleteSlot = async (slotId: string) => {
-    // If in draft mode, add deletion to draft changes
     if (draftMode) {
-      const newChange = {
+      const found = findSlot(slotId)
+      if (!found || !isOwnTutor(found.tutorId)) {
+        toast({ title: "Not allowed", description: "You can only change your own schedule", variant: "destructive" })
+        return
+      }
+      queueChange({
         action: 'delete',
         original_slot_id: slotId,
-      }
-      setDraftChanges([...draftChanges, newChange])
-
-      toast({
-        title: "Deletion Added to Draft",
-        description: "Remember to save your draft or submit for approval.",
+        day_of_week: found.slot.dayOfWeek,
+        start_time: found.slot.startTime,
+        end_time: found.slot.endTime,
       })
       return
     }
 
-    // Otherwise, delete directly (for admins/managers)
     try {
-      const response = await fetch(`/api/schedule/slot/${slotId}`, {
-        method: "DELETE",
-      })
-
+      const response = await fetch(`/api/schedule/slot/${slotId}`, { method: "DELETE" })
+      const data = await readJsonSafe(response)
       if (!response.ok) {
-        const data = await response.json()
         throw new Error(data.error || "Failed to delete slot")
       }
-
-      toast({
-        title: "Success",
-        description: "Time slot deleted successfully",
-      })
-      fetchSchedules()
+      toast({ title: "Slot deleted" })
+      refreshSchedules()
     } catch (error: any) {
-      toast({
-        title: "Error",
-        description: error.message,
-        variant: "destructive",
-      })
+      toast({ title: "Could not delete slot", description: error.message, variant: "destructive" })
       throw error
     }
   }
 
-  // Handle add slot
   const handleAddSlot = async (data: any) => {
-    // If in draft mode, add to draft changes
     if (draftMode) {
-      const newChange = {
+      queueChange({
         action: 'add',
         day_of_week: data.day_of_week,
         start_time: data.start_time,
         end_time: data.end_time,
-      }
-      setDraftChanges([...draftChanges, newChange])
-
-      toast({
-        title: "Addition Added to Draft",
-        description: "Remember to save your draft or submit for approval.",
       })
       return
     }
 
-    // Otherwise, add directly (for admins/managers)
     try {
       const response = await fetch("/api/schedule/slot", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(data),
       })
-
+      const responseData = await readJsonSafe(response)
       if (!response.ok) {
-        const responseData = await response.json()
         throw new Error(responseData.error || "Failed to add slot")
       }
-
-      toast({
-        title: "Success",
-        description: "Time slot added successfully",
-      })
-      fetchSchedules()
+      toast({ title: "Slot added" })
+      refreshSchedules()
     } catch (error: any) {
-      toast({
-        title: "Error",
-        description: error.message,
-        variant: "destructive",
-      })
+      toast({ title: "Could not add slot", description: error.message, variant: "destructive" })
       throw error
     }
   }
 
-  // Handle re-process schedules
+  // ---------------------------------------------------------------------------
+  // Bulk operations (full access only)
+  // ---------------------------------------------------------------------------
+
+  const handleUploadSuccess = (responseData?: any) => {
+    const parts: string[] = []
+    if (responseData?.tutorsMatched > 0) parts.push(`${responseData.tutorsMatched} tutor(s) matched`)
+    if (responseData?.tutorsCreated > 0) parts.push(`${responseData.tutorsCreated} new tutor(s) created`)
+    if (responseData?.slotsCreated > 0) parts.push(`${responseData.slotsCreated} slot(s) imported`)
+    toast({ title: "Schedule imported", description: parts.join(", ") || "Schedule uploaded successfully" })
+    refreshSchedules()
+    setGridRefreshKey((k) => k + 1)
+  }
+
   const handleReprocess = async () => {
-    if (!confirm("This will break all slots longer than 1 hour into individual 1-hour chunks. Continue?")) {
-      return
-    }
+    if (reprocessing) return
+    if (!confirm("Split every slot longer than one hour into one-hour slots?")) return
 
     setReprocessing(true)
     try {
-      const response = await fetch("/api/schedule/reprocess", {
-        method: "POST",
-      })
-
+      const response = await fetch("/api/schedule/reprocess", { method: "POST" })
+      const result = await readJsonSafe(response)
       if (!response.ok) {
-        const data = await response.json()
-        throw new Error(data.error || "Failed to re-process schedules")
+        throw new Error(result.error || result.message || "Failed to re-process schedules")
       }
-
-      const result = await response.json()
-
       toast({
-        title: "Success",
-        description: result.message || `Processed ${result.slotsProcessed} slots into ${result.newSlotsCreated} 1-hour slots`,
+        title: "Schedules updated",
+        description: result.slotsProcessed
+          ? `Split ${result.slotsProcessed} slot(s) into ${result.newSlotsCreated} one-hour slots`
+          : result.message,
       })
-      fetchSchedules()
+      refreshSchedules()
+      setGridRefreshKey((k) => k + 1)
     } catch (error: any) {
-      toast({
-        title: "Error",
-        description: error.message,
-        variant: "destructive",
-      })
+      toast({ title: "Could not split slots", description: error.message, variant: "destructive" })
+      refreshSchedules()
     } finally {
       setReprocessing(false)
     }
   }
 
-  // Handle deduplicate schedules
   const handleDeduplicate = async () => {
-    if (!confirm("This will remove all duplicate time slots. Continue?")) {
-      return
-    }
+    if (deduplicating) return
+    if (!confirm("Remove all duplicate time slots?")) return
 
     setDeduplicating(true)
     try {
-      const response = await fetch("/api/schedule/deduplicate", {
-        method: "POST",
-      })
-
-      const result = await response.json()
-      console.log("Deduplicate result:", result)
-
+      const response = await fetch("/api/schedule/deduplicate", { method: "POST" })
+      const result = await readJsonSafe(response)
       if (!response.ok) {
         throw new Error(result.error || "Failed to remove duplicates")
       }
-
-      const message = result.duplicatesRemoved > 0
-        ? `Removed ${result.duplicatesRemoved} of ${result.duplicatesFound} duplicates`
-        : `Found ${result.duplicatesFound} duplicates but couldn't remove them`
-
       toast({
-        title: result.duplicatesRemoved > 0 ? "Success" : "Warning",
-        description: message + (result.errorCount > 0 ? ` (${result.errorCount} errors)` : ""),
-        variant: result.duplicatesRemoved > 0 ? "default" : "destructive",
+        title: result.duplicatesRemoved > 0 ? "Duplicates removed" : "No duplicates",
+        description: result.duplicatesRemoved > 0
+          ? `Removed ${result.duplicatesRemoved} of ${result.duplicatesFound} duplicate slot(s)` +
+            (result.errorCount > 0 ? ` (${result.errorCount} could not be removed)` : "")
+          : "There were no duplicate slots to remove.",
       })
-
       if (result.duplicatesRemoved > 0) {
-        fetchSchedules()
+        refreshSchedules()
+        setGridRefreshKey((k) => k + 1)
       }
     } catch (error: any) {
-      console.error("Deduplicate error:", error)
-      toast({
-        title: "Error",
-        description: error.message,
-        variant: "destructive",
-      })
+      toast({ title: "Could not remove duplicates", description: error.message, variant: "destructive" })
     } finally {
       setDeduplicating(false)
     }
   }
 
-  const canCreateDraft = role ? hasPermission(role, 'CREATE_SCHEDULE_DRAFT') : false
-  const hasPendingRequest = currentRequest?.status === 'pending'
+  // ---------------------------------------------------------------------------
+  // Render
+  // ---------------------------------------------------------------------------
+
+  if (authLoading) {
+    return (
+      <div className="flex items-center justify-center py-24">
+        <Loader2 className="h-6 w-6 animate-spin text-primary" />
+      </div>
+    )
+  }
+
+  if (!user || !perms.viewOwn) {
+    return (
+      <div className="p-6">
+        <Card className="mx-auto max-w-lg p-8 text-center">
+          <AlertCircle className="mx-auto mb-3 h-8 w-8 text-muted-foreground" />
+          <h1 className="text-lg font-semibold text-foreground">Schedules are for tutoring staff</h1>
+          <p className="mt-1 text-sm text-muted-foreground">
+            Your account does not have access to tutor schedules.
+          </p>
+        </Card>
+      </div>
+    )
+  }
+
+  const showEditButton = perms.draft && !draftMode && !hasPendingRequest && ownTutorIds.length > 0
 
   return (
     <div className="p-6 space-y-6">
       {/* Header */}
-      <div>
-        <h1 className="text-3xl font-bold text-gray-900">Tutor Schedule Management</h1>
-        <p className="text-gray-600 mt-1">Upload and manage tutor availability schedules</p>
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-semibold tracking-tight text-foreground">Tutor Schedules</h1>
+          <p className="mt-1 text-sm text-muted-foreground">
+            {perms.upload ? "Upload and manage tutor availability" : "View and update your availability"}
+          </p>
+        </div>
+        {perms.viewRequests && (
+          <Button variant="outline" size="sm" onClick={() => router.push('/admin/schedule-requests')}>
+            <ClipboardList className="h-4 w-4 mr-2" />
+            Change Requests
+          </Button>
+        )}
       </div>
 
-      {/* Draft Mode Banner */}
-      {draftMode && draftChanges.length > 0 && (
+      {draftMode && (
         <DraftModeBanner
           onSave={saveDraft}
           onSubmit={submitForApproval}
           onDiscard={discardDraft}
+          onRemoveChange={(index) => setDraftChanges((prev) => prev.filter((_, i) => i !== index))}
           isSaving={isSavingDraft}
           isSubmitting={isSubmitting}
+          isDiscarding={isDiscarding}
           changeCount={draftChanges.length}
+          changes={draftChanges}
+          isSaved={isDraftSaved}
         />
       )}
 
-      {/* Pending Request Banner */}
       {!draftMode && hasPendingRequest && (
         <PendingRequestBanner
           requestId={currentRequest.request_id}
@@ -570,25 +621,25 @@ export default function TutorSchedulesPage() {
         />
       )}
 
-      {/* Approved Notification Modal */}
       <ApprovedNotificationModal
         open={showApprovedModal}
-        onClose={() => setShowApprovedModal(false)}
+        onClose={() => {
+          setShowApprovedModal(false)
+          refreshSchedules()
+        }}
         approvedAt={approvedRequestData?.reviewed_at}
         changeCount={approvedRequestData?.schedule_change_slots?.length}
         adminNotes={approvedRequestData?.admin_notes}
       />
 
-      {/* Upload Section */}
-      <UploadSection onUploadSuccess={handleUploadSuccess} />
+      {perms.upload && <UploadSection onUploadSuccess={handleUploadSuccess} />}
 
-      {/* Schedule View */}
       <div className="space-y-4">
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-3">
-            <h2 className="text-2xl font-semibold">Current Schedules</h2>
-            {canViewAll && (
-              <div className="flex items-center gap-2 bg-gray-100 rounded-lg p-1">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-3">
+            <h2 className="text-lg font-semibold text-foreground">Current Schedules</h2>
+            {perms.viewAll && (
+              <div className="flex items-center gap-1 rounded-md bg-muted p-1">
                 <Button
                   variant={viewMode === 'own' ? 'default' : 'ghost'}
                   size="sm"
@@ -603,6 +654,8 @@ export default function TutorSchedulesPage() {
                   size="sm"
                   onClick={() => setViewMode('all')}
                   className="h-8 px-3"
+                  disabled={draftMode}
+                  title={draftMode ? "Finish or discard your draft first" : undefined}
                 >
                   <Users className="h-4 w-4 mr-1" />
                   All Schedules
@@ -610,44 +663,43 @@ export default function TutorSchedulesPage() {
               </div>
             )}
           </div>
-          <div className="flex gap-2">
-            {/* Edit Schedule Button for tutors */}
-            {canCreateDraft && viewMode === 'own' && !draftMode && !hasPendingRequest && (
-              <Button
-                variant="default"
-                size="sm"
-                onClick={enterDraftMode}
-                className="bg-blue-600 hover:bg-blue-700"
-              >
-                <Edit className="h-4 w-4 mr-2" />
-                Edit My Schedule
+          <div className="flex flex-wrap gap-2">
+            {showEditButton && (
+              <Button size="sm" onClick={enterDraftMode}>
+                <Pencil className="h-4 w-4 mr-2" />
+                Request Schedule Change
               </Button>
+            )}
+            {perms.bulk && (
+              <>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={handleDeduplicate}
+                  disabled={loading || deduplicating || reprocessing}
+                >
+                  {deduplicating ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : <Filter className="h-4 w-4 mr-2" />}
+                  {deduplicating ? "Removing..." : "Remove Duplicates"}
+                </Button>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={handleReprocess}
+                  disabled={loading || reprocessing || deduplicating}
+                >
+                  {reprocessing ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : <Zap className="h-4 w-4 mr-2" />}
+                  {reprocessing ? "Processing..." : "Split into 1-Hour Slots"}
+                </Button>
+              </>
             )}
             <Button
               variant="outline"
               size="sm"
-              onClick={handleDeduplicate}
-              disabled={loading || deduplicating || activeTab === "excel"}
-              className="border-orange-200 text-orange-700 hover:bg-orange-50"
-            >
-              <Filter className={`h-4 w-4 mr-2 ${deduplicating ? 'animate-pulse' : ''}`} />
-              {deduplicating ? "Removing..." : "Remove Duplicates"}
-            </Button>
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={handleReprocess}
-              disabled={loading || reprocessing || activeTab === "excel"}
-              className="border-blue-200 text-blue-700 hover:bg-blue-50"
-            >
-              <Zap className={`h-4 w-4 mr-2 ${reprocessing ? 'animate-pulse' : ''}`} />
-              {reprocessing ? "Processing..." : "Break into 1-Hour Slots"}
-            </Button>
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={fetchSchedules}
-              disabled={loading || activeTab === "excel"}
+              onClick={() => {
+                refreshSchedules()
+                setGridRefreshKey((k) => k + 1)
+              }}
+              disabled={loading}
             >
               <RefreshCw className={`h-4 w-4 mr-2 ${loading ? 'animate-spin' : ''}`} />
               Refresh
@@ -655,71 +707,90 @@ export default function TutorSchedulesPage() {
           </div>
         </div>
 
-        {/* Tabs for switching views */}
         <Tabs defaultValue="accordion" value={activeTab} onValueChange={setActiveTab}>
-          <TabsList>
-            <TabsTrigger value="accordion">Accordion View</TabsTrigger>
-            {/* Excel Grid View - only for lead_tutor and above */}
-            {role && role !== 'tutor' && (
-              <TabsTrigger value="excel">Excel Grid View</TabsTrigger>
-            )}
-          </TabsList>
+          {perms.viewAll && (
+            <TabsList>
+              <TabsTrigger value="accordion">By Tutor</TabsTrigger>
+              <TabsTrigger value="excel">Lead Tutor Grid</TabsTrigger>
+            </TabsList>
+          )}
 
-          {/* Accordion View Tab */}
           <TabsContent value="accordion" className="space-y-4">
-
-            {/* Search */}
-            <div className="relative">
-              <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 h-4 w-4 text-gray-400" />
-              <Input
-                placeholder="Search tutors..."
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                className="pl-10"
-              />
-            </div>
-
-            {/* Loading State */}
-            {loading && (
-              <div className="flex items-center justify-center py-12">
-                <Loader2 className="h-8 w-8 animate-spin text-blue-600" />
-                <span className="ml-2 text-gray-600">Loading schedules...</span>
+            {schedules.length > 1 && (
+              <div className="relative">
+                <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
+                <Input
+                  placeholder="Search tutors..."
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  className="pl-10"
+                />
               </div>
             )}
 
-            {/* Schedule Display */}
-            {!loading && (
-              <>
-                {filteredSchedules.length > 0 ? (
-                  <div className="space-y-2">
-                    <p className="text-sm text-gray-600">
-                      Showing {filteredSchedules.length} tutor{filteredSchedules.length !== 1 ? 's' : ''}
-                      {searchQuery && ` matching "${searchQuery}"`}
-                    </p>
-                    <TutorScheduleView
-                      schedules={filteredSchedules}
-                      onEditSlot={handleEditSlot}
-                      onDeleteSlot={handleDeleteSlot}
-                      onAddSlot={handleAddSlot}
-                    />
+            {loading ? (
+              <div className="flex items-center justify-center py-12">
+                <Loader2 className="h-6 w-6 animate-spin text-primary" />
+                <span className="ml-2 text-sm text-muted-foreground">Loading schedules...</span>
+              </div>
+            ) : loadError ? (
+              <div className="rounded-md border border-destructive/30 bg-destructive/10 p-5">
+                <div className="flex items-start gap-3">
+                  <AlertCircle className="mt-0.5 h-5 w-5 flex-shrink-0 text-destructive" />
+                  <div>
+                    <p className="font-medium text-destructive">Could not load schedules</p>
+                    <p className="mt-1 text-sm text-destructive">{loadError}</p>
+                    <Button variant="outline" size="sm" className="mt-3" onClick={refreshSchedules}>
+                      Try again
+                    </Button>
                   </div>
-                ) : (
-                  <div className="text-center py-12 text-gray-500">
-                    {searchQuery ? (
-                      <p>No tutors found matching "{searchQuery}"</p>
-                    ) : (
-                      <p>No schedules available. Upload a schedule file to get started.</p>
-                    )}
-                  </div>
+                </div>
+              </div>
+            ) : viewMode === 'own' && noTutorProfile ? (
+              <Card className="p-10 text-center">
+                <h3 className="font-semibold text-foreground">No tutor profile linked</h3>
+                <p className="mt-1 text-sm text-muted-foreground">
+                  Your account is not linked to a tutor profile, so there is no personal schedule to show.
+                  {perms.viewAll ? " Switch to All Schedules to see everyone's availability." : " Contact an administrator to link your account."}
+                </p>
+              </Card>
+            ) : filteredSchedules.length > 0 ? (
+              <div className="space-y-2">
+                {schedules.length > 1 && (
+                  <p className="text-sm text-muted-foreground">
+                    Showing {filteredSchedules.length} tutor{filteredSchedules.length !== 1 ? 's' : ''}
+                    {searchQuery && ` matching "${searchQuery}"`}
+                  </p>
                 )}
-              </>
+                <TutorScheduleView
+                  schedules={filteredSchedules}
+                  onEditSlot={handleEditSlot}
+                  onDeleteSlot={handleDeleteSlot}
+                  onAddSlot={handleAddSlot}
+                  canEditTutor={canEditTutor}
+                  pendingSlotActions={pendingSlotActions}
+                />
+              </div>
+            ) : (
+              <Card className="p-10 text-center">
+                <p className="text-sm text-muted-foreground">
+                  {searchQuery
+                    ? `No tutors found matching "${searchQuery}"`
+                    : perms.upload
+                      ? "No schedules yet. Upload a schedule file to get started."
+                      : "No schedules to show yet."}
+                </p>
+              </Card>
             )}
           </TabsContent>
 
-          {/* Excel Grid View Tab */}
-          <TabsContent value="excel">
-            <LeadTutorSchedulesView />
-          </TabsContent>
+          {perms.viewAll && (
+            <TabsContent value="excel">
+              {activeTab === 'excel' && (
+                <LeadTutorSchedulesView canEdit={perms.editAll} refreshKey={gridRefreshKey} />
+              )}
+            </TabsContent>
+          )}
         </Tabs>
       </div>
     </div>
