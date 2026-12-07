@@ -9,6 +9,7 @@ import { BarChart3, TrendingUp, Users, Calendar, Loader2, AlertCircle, Filter, X
 import { useState, useEffect, useRef } from "react"
 import { PredictiveAnalytics } from "@/components/predictive-analytics"
 import { StatsCard } from "@/components/dashboard"
+import { UtilizationView, StudentsView, CourseCoverageView } from "@/components/analytics/insight-views"
 import {
   BarChart,
   Bar,
@@ -116,6 +117,7 @@ function daysAgo(n: number) {
 
 const PHASE3_ML_CHARTS = ['extended_forecast', 'course_demand', 'capacity_planning', 'tutor_workload', 'peak_hours_enhanced']
 const COMPARISON_CHARTS = ['time_period_comparison', 'tutor_comparison', 'course_comparison']
+const INSIGHT_CHARTS = ['utilization', 'students', 'course_coverage']
 const HEATMAP_CHARTS = ['day_hour_heatmap', 'tutor_day_heatmap', 'course_timeslot_heatmap']
 
 const CHART_TITLES: Record<string, string> = {
@@ -142,6 +144,9 @@ const CHART_TITLES: Record<string, string> = {
   day_hour_heatmap: 'Day x Hour Heatmap',
   tutor_day_heatmap: 'Tutor x Day Heatmap',
   course_timeslot_heatmap: 'Course x Time Slot Heatmap',
+  utilization: 'Booked vs Offered Hours',
+  students: 'Repeat and New Students',
+  course_coverage: 'Course Demand vs Tutor Coverage',
 }
 
 
@@ -167,6 +172,7 @@ export default function ChartsPage() {
   const [phase3Data, setPhase3Data] = useState<any>(null)
   const [comparisonData, setComparisonData] = useState<any>(null)
   const [heatmapData, setHeatmapData] = useState<any>(null)
+  const [insightData, setInsightData] = useState<any>(null)
 
   // Filter states
   const [dateRange, setDateRange] = useState("all")
@@ -368,7 +374,7 @@ export default function ChartsPage() {
       const filterParams = buildFilterSearchParams()
       const dateFilters = getDateRange()
       let url: string
-      let kind: 'phase3' | 'comparison' | 'heatmap' | 'chart'
+      let kind: 'phase3' | 'comparison' | 'heatmap' | 'insight' | 'chart'
 
       if (PHASE3_ML_CHARTS.includes(selectedChart)) {
         // Predictions only use the date window
@@ -402,6 +408,10 @@ export default function ChartsPage() {
         if (dateFilters.end_date) params.set('end_date', dateFilters.end_date)
         url = `/api/analytics/compare?${params.toString()}`
         kind = 'comparison'
+      } else if (INSIGHT_CHARTS.includes(selectedChart)) {
+        filterParams.set('type', selectedChart)
+        url = `/api/analytics/insights?${filterParams.toString()}`
+        kind = 'insight'
       } else if (HEATMAP_CHARTS.includes(selectedChart)) {
         filterParams.set('type',
           selectedChart === 'day_hour_heatmap' ? 'day_hour' :
@@ -425,6 +435,7 @@ export default function ChartsPage() {
       setPhase3Data(kind === 'phase3' ? data : null)
       setComparisonData(kind === 'comparison' ? data : null)
       setHeatmapData(kind === 'heatmap' ? data : null)
+      setInsightData(kind === 'insight' ? data : null)
       if (kind === 'chart' && data.summary) setSummaryStats(data.summary)
     } catch (err) {
       if (!isCurrent()) return
@@ -432,6 +443,7 @@ export default function ChartsPage() {
       setPhase3Data(null)
       setComparisonData(null)
       setHeatmapData(null)
+      setInsightData(null)
       setError((err as Error).message || 'Failed to load chart data')
     } finally {
       if (isCurrent()) setLoading(false)
@@ -1218,6 +1230,12 @@ export default function ChartsPage() {
     if (HEATMAP_CHARTS.includes(selectedChart)) return heatmapData ? renderHeatmap() : null
     if (COMPARISON_CHARTS.includes(selectedChart)) return renderComparison()
     if (PHASE3_ML_CHARTS.includes(selectedChart)) return renderPrediction()
+    if (INSIGHT_CHARTS.includes(selectedChart)) {
+      if (!insightData) return null
+      if (selectedChart === 'utilization') return <UtilizationView data={insightData} />
+      if (selectedChart === 'students') return <StudentsView data={insightData} />
+      return <CourseCoverageView data={insightData} />
+    }
     return renderRegularChart()
   }
 
@@ -1829,6 +1847,11 @@ export default function ChartsPage() {
                 <option value="time_period_comparison">Period vs Previous Period</option>
                 <option value="tutor_comparison">Tutor Comparison</option>
                 <option value="course_comparison">Course Comparison</option>
+              </optgroup>
+              <optgroup label="Staffing and Students">
+                <option value="utilization">Booked vs Offered Hours</option>
+                <option value="students">Repeat and New Students</option>
+                <option value="course_coverage">Course Demand vs Tutor Coverage</option>
               </optgroup>
               <optgroup label="Heatmaps">
                 <option value="day_hour_heatmap">Day x Hour</option>

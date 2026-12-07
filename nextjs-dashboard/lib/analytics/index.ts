@@ -11,3 +11,4 @@ export { SchedulingAnalytics, fetchDistinctAppointmentValues, type ChartDataPoin
 
 // Filter parsing / validation and timezone-safe date helpers
 export * from './filters'
+export { getUtilization, getStudentInsights, getCourseCoverage } from './insights'
