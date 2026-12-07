@@ -1,34 +1,34 @@
-import { NextRequest, NextResponse } from 'next/server'
-import { requireAuth } from '@/lib/auth'
-import { createServerClient } from '@/lib/supabase/server'
+import { NextResponse } from 'next/server'
+import { requireStaff, authErrorStatus } from '@/lib/auth'
+import { createAdminClient, createServerClient } from '@/lib/supabase-server'
 
-// GET /api/admin/instructors - Retrieve all instructors
-export async function GET(request: NextRequest) {
+// GET /api/admin/instructors - All instructors (staff only: includes email addresses)
+export async function GET() {
   try {
-    await requireAuth()
+    await requireStaff()
   } catch (error) {
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+    return NextResponse.json({ error: 'Not allowed' }, { status: authErrorStatus(error) })
   }
 
   try {
-    const supabase = await createServerClient()
+    const supabase = createAdminClient() ?? (await createServerClient())
     if (!supabase) {
-      return NextResponse.json({ error: 'Database connection failed' }, { status: 500 })
+      return NextResponse.json({ error: 'Database connection failed' }, { status: 503 })
     }
 
-    const { data: instructors, error: instructorsError } = await supabase
+    const { data: instructors, error } = await supabase
       .from('instructors')
       .select('*')
       .order('name', { ascending: true })
 
-    if (instructorsError) {
-      console.error('Error fetching instructors:', instructorsError)
-      return NextResponse.json({ error: instructorsError.message }, { status: 500 })
+    if (error) {
+      console.error('Error fetching instructors:', error)
+      return NextResponse.json({ error: 'Failed to load instructors' }, { status: 500 })
     }
 
     return NextResponse.json({ instructors: instructors || [] })
-  } catch (error: any) {
+  } catch (error) {
     console.error('GET instructors error:', error)
-    return NextResponse.json({ error: error.message || 'Internal server error' }, { status: 500 })
+    return NextResponse.json({ error: 'Internal server error' }, { status: 500 })
   }
 }

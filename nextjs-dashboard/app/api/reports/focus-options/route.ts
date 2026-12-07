@@ -1,18 +1,39 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { requireAuth } from '@/lib/auth'
-import { createServerClient } from '@/lib/supabase/server'
-import { hasPermission } from '@/lib/roles'
+import { requirePermission, authErrorStatus } from '@/lib/auth'
+import { createAdminClient, createServerClient } from '@/lib/supabase-server'
 
-// GET /api/reports/focus-options - Get all focus options by category
+const FOCUS_CATEGORIES = ['broad_focus', 'resources', 'wrc_detailed', 'wrc_categories', 'missing_info']
+
+async function getDb() {
+  return createAdminClient() ?? (await createServerClient())
+}
+
+interface FocusOption {
+  option_id: string
+  category: string
+  option_text: string
+  display_order: number
+  is_active: boolean
+}
+
+// GET /api/reports/focus-options - Active focus options (grouped by category unless ?category=)
 export async function GET(request: NextRequest) {
   try {
-    const supabase = await createServerClient()
+    await requirePermission('VIEW_CLIENT_REPORT')
+  } catch (error) {
+    return NextResponse.json({ error: 'Not allowed' }, { status: authErrorStatus(error) })
+  }
+
+  try {
+    const supabase = await getDb()
     if (!supabase) {
-      return NextResponse.json({ error: 'Database connection failed' }, { status: 500 })
+      return NextResponse.json({ error: 'Database connection failed' }, { status: 503 })
     }
 
-    const { searchParams } = new URL(request.url)
-    const category = searchParams.get('category')
+    const category = new URL(request.url).searchParams.get('category')
+    if (category && !FOCUS_CATEGORIES.includes(category)) {
+      return NextResponse.json({ error: 'Invalid category' }, { status: 400 })
+    }
 
     let query = supabase
       .from('report_focus_options')
@@ -24,104 +45,93 @@ export async function GET(request: NextRequest) {
       query = query.eq('category', category)
     }
 
-    const { data: options, error } = await query
-
+    const { data, error } = await query
     if (error) {
       console.error('Error fetching focus options:', error)
-      return NextResponse.json({ error: error.message }, { status: 500 })
+      return NextResponse.json({ error: 'Failed to load options' }, { status: 500 })
     }
+    const options = (data ?? []) as FocusOption[]
 
-    // Group by category if no specific category requested
     if (!category) {
-      const grouped = options.reduce((acc: any, option: any) => {
-        if (!acc[option.category]) {
-          acc[option.category] = []
-        }
-        acc[option.category].push(option)
-        return acc
-      }, {})
+      const grouped: Record<string, FocusOption[]> = {}
+      for (const option of options) {
+        ;(grouped[option.category] ??= []).push(option)
+      }
       return NextResponse.json({ options: grouped })
     }
 
     return NextResponse.json({ options })
-  } catch (error: any) {
+  } catch (error) {
     console.error('GET focus options error:', error)
-    return NextResponse.json({ error: error.message || 'Internal server error' }, { status: 500 })
+    return NextResponse.json({ error: 'Internal server error' }, { status: 500 })
   }
 }
 
-// POST /api/reports/focus-options - Create a new focus option (admin only)
+// POST /api/reports/focus-options - Create a focus option (full access only)
 export async function POST(request: NextRequest) {
-  let user
   try {
-    user = await requireAuth()
+    await requirePermission('MANAGE_REPORT_OPTIONS')
   } catch (error) {
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+    return NextResponse.json({ error: 'Not allowed' }, { status: authErrorStatus(error) })
   }
 
   try {
-    const supabase = await createServerClient()
+    const supabase = await getDb()
     if (!supabase) {
-      return NextResponse.json({ error: 'Database connection failed' }, { status: 500 })
+      return NextResponse.json({ error: 'Database connection failed' }, { status: 503 })
     }
 
-    // Check permissions
-    const userRole = user.role ?? ''
-    if (!hasPermission(userRole, 'MANAGE_REPORT_OPTIONS')) {
-      return NextResponse.json({ error: 'Insufficient permissions' }, { status: 403 })
+    const body = await request.json().catch(() => null)
+    const optionText = typeof body?.option_text === 'string' ? body.option_text.trim() : ''
+    if (!body || !body.category || !optionText) {
+      return NextResponse.json({ error: 'category and option_text are required' }, { status: 400 })
     }
-
-    const body = await request.json()
-
-    // Validate required fields
-    if (!body.category || !body.option_text) {
+    if (!FOCUS_CATEGORIES.includes(body.category)) {
       return NextResponse.json(
-        { error: 'category and option_text are required' },
+        { error: `Invalid category. Must be one of: ${FOCUS_CATEGORIES.join(', ')}` },
         { status: 400 }
       )
     }
-
-    // Validate category
-    const validCategories = ['broad_focus', 'resources', 'wrc_detailed', 'wrc_categories', 'missing_info']
-    if (!validCategories.includes(body.category)) {
-      return NextResponse.json(
-        { error: `Invalid category. Must be one of: ${validCategories.join(', ')}` },
-        { status: 400 }
-      )
+    if (optionText.length > 500) {
+      return NextResponse.json({ error: 'Option text is too long (max 500 characters)' }, { status: 400 })
+    }
+    if (body.display_order !== undefined && !Number.isInteger(body.display_order)) {
+      return NextResponse.json({ error: 'display_order must be a whole number' }, { status: 400 })
     }
 
-    // Get the highest display_order for this category
-    const { data: lastOption } = await supabase
+    const { data: siblings, error: siblingsError } = await supabase
       .from('report_focus_options')
-      .select('display_order')
+      .select('option_text, display_order')
       .eq('category', body.category)
-      .order('display_order', { ascending: false })
-      .limit(1)
-      .single()
-
-    const displayOrder = body.display_order ?? (lastOption ? lastOption.display_order + 1 : 1)
-
-    const optionData = {
-      category: body.category,
-      option_text: body.option_text,
-      display_order: displayOrder,
-      is_active: body.is_active ?? true,
+    if (siblingsError) {
+      return NextResponse.json({ error: 'Failed to load options' }, { status: 500 })
     }
+    const rows = (siblings ?? []) as { option_text: string; display_order: number }[]
+    if (rows.some((r) => r.option_text.trim().toLowerCase() === optionText.toLowerCase())) {
+      return NextResponse.json({ error: 'This option already exists in the category' }, { status: 400 })
+    }
+
+    const displayOrder = body.display_order ?? Math.max(0, ...rows.map((r) => r.display_order ?? 0)) + 1
 
     const { data: option, error } = await supabase
       .from('report_focus_options')
-      .insert(optionData)
+      .insert({
+        category: body.category,
+        option_text: optionText,
+        display_order: displayOrder,
+        is_active: body.is_active !== false,
+      })
       .select()
       .single()
 
     if (error) {
       console.error('Error creating focus option:', error)
-      return NextResponse.json({ error: error.message }, { status: 500 })
+      return NextResponse.json({ error: 'Failed to create option' }, { status: 500 })
     }
 
     return NextResponse.json({ option }, { status: 201 })
-  } catch (error: any) {
+  } catch (error) {
     console.error('POST focus options error:', error)
-    return NextResponse.json({ error: error.message || 'Internal server error' }, { status: 500 })
+    return NextResponse.json({ error: 'Internal server error' }, { status: 500 })
   }
 }

@@ -31,8 +31,8 @@ export async function GET(request: NextRequest) {
     return NextResponse.json({
       unreadCount: count || 0,
     })
-  } catch (error: any) {
+  } catch (error) {
     console.error('Get unread count error:', error)
-    return NextResponse.json({ error: error.message }, { status: 500 })
+    return NextResponse.json({ error: 'Failed to load unread count' }, { status: 500 })
   }
 }

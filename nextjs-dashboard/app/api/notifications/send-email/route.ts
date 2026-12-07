@@ -13,7 +13,10 @@ export async function POST(request: NextRequest) {
   }
 
   try {
-    const body = await request.json()
+    const body = await request.json().catch(() => null)
+    if (!body || typeof body !== "object") {
+      return NextResponse.json({ error: "Invalid request body" }, { status: 400 })
+    }
 
     const {
       to,
@@ -31,6 +34,16 @@ export async function POST(request: NextRequest) {
         { error: "Missing required fields" },
         { status: 400 }
       )
+    }
+    if (
+      typeof to !== "string" || !/^[^\s@,;]+@[^\s@,;]+\.[^\s@,;]+$/.test(to) ||
+      typeof student_name !== "string" || student_name.length > 200 ||
+      typeof appointment_date !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(appointment_date) ||
+      typeof start_time !== "string" || !/^\d{1,2}:\d{2}/.test(start_time) ||
+      (end_time !== undefined && end_time !== null && (typeof end_time !== "string" || !/^\d{1,2}:\d{2}/.test(end_time))) ||
+      (tutor_name !== undefined && tutor_name !== null && (typeof tutor_name !== "string" || tutor_name.length > 200))
+    ) {
+      return NextResponse.json({ error: "Invalid email details" }, { status: 400 })
     }
 
     // Format date and time for email
@@ -114,10 +127,10 @@ Gannon University
         body: emailBody,
       } : undefined,
     })
-  } catch (error: any) {
+  } catch (error) {
     console.error("Email notification error:", error)
     return NextResponse.json(
-      { error: "Failed to send email notification", details: error.message },
+      { error: "Failed to send email notification" },
       { status: 500 }
     )
   }

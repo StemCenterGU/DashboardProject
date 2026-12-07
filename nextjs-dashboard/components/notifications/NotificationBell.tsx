@@ -31,25 +31,32 @@ export function NotificationBell() {
     // Initial fetch
     fetchUnreadCount()
 
-    // Poll every 30 seconds
-    const interval = setInterval(fetchUnreadCount, 30000)
+    // Poll every 30 seconds while the tab is visible
+    const interval = setInterval(() => {
+      if (document.visibilityState === 'visible') fetchUnreadCount()
+    }, 30000)
 
     return () => clearInterval(interval)
   }, [])
 
-  const handleNotificationsRead = () => {
-    setUnreadCount(0)
+  // count = how many were just marked read, or 'all'
+  const handleNotificationsRead = (count: number | 'all') => {
+    setUnreadCount((prev) => (count === 'all' ? 0 : Math.max(0, prev - count)))
   }
 
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
-        <Button variant="ghost" size="sm" className="relative">
+        <Button
+          variant="ghost"
+          size="sm"
+          className="relative"
+          aria-label={unreadCount > 0 ? `Notifications, ${unreadCount} unread` : 'Notifications'}
+        >
           <Bell className="h-5 w-5" />
           {unreadCount > 0 && (
             <Badge
-              className="absolute -top-1 -right-1 h-5 w-5 p-0 flex items-center justify-center bg-red-500 text-white text-xs"
-              variant="destructive"
+              className="absolute -top-1 -right-1 h-5 min-w-5 px-1 flex items-center justify-center bg-primary text-primary-foreground text-xs border-transparent hover:bg-primary"
             >
               {unreadCount > 9 ? '9+' : unreadCount}
             </Badge>

@@ -224,12 +224,12 @@ function ScheduleMultiSelect({
         </div>
         <ScrollArea className="h-64 p-2">
           {filteredSchedules.length === 0 ? (
-            <p className="text-sm text-gray-500 text-center py-4">No schedules found</p>
+            <p className="text-sm text-muted-foreground text-center py-4">No schedules found</p>
           ) : (
             filteredSchedules.map((schedule) => (
               <div
                 key={schedule}
-                className="flex items-center space-x-2 p-2 hover:bg-gray-100 rounded cursor-pointer"
+                className="flex items-center space-x-2 p-2 hover:bg-muted rounded cursor-pointer"
                 onClick={() => toggleSchedule(schedule)}
               >
                 <Checkbox
@@ -246,10 +246,25 @@ function ScheduleMultiSelect({
   )
 }
 
+// Rows from the database can have nulls; the editor expects concrete values
+function normalizeQuestions(raw: unknown): FormQuestion[] {
+  if (!Array.isArray(raw)) return []
+  return raw.map((q: Partial<FormQuestion>, index) => ({
+    id: q.id,
+    question_number: q.question_number ?? index + 1,
+    question_text: q.question_text ?? '',
+    possible_answers: q.possible_answers ?? '',
+    is_required: q.is_required === true,
+    visibility: q.visibility || 'Normal Visibility',
+    send_to_staff: q.send_to_staff === true,
+    schedule_restrictions: Array.isArray(q.schedule_restrictions) ? q.schedule_restrictions : [],
+  }))
+}
+
 export default function FormSetupPage() {
-  const [originalQuestions, setOriginalQuestions] = useState<FormQuestion[]>([])
   const [questions, setQuestions] = useState<FormQuestion[]>([])
   const [loading, setLoading] = useState(true)
+  const [loadError, setLoadError] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
   const [hasChanges, setHasChanges] = useState(false)
 
@@ -271,19 +286,18 @@ export default function FormSetupPage() {
   const fetchQuestions = async () => {
     setLoading(true)
     try {
+      setLoadError(null)
       const response = await fetch('/api/admin/form-questions')
+      const data = await response.json().catch(() => ({}))
       if (response.ok) {
-        const data = await response.json()
-        const loadedQuestions = data.questions || []
-        setQuestions(loadedQuestions)
-        setOriginalQuestions(JSON.parse(JSON.stringify(loadedQuestions)))
+        setQuestions(normalizeQuestions(data.questions))
         setHasChanges(false)
       } else {
-        toast.error('Failed to load questions')
+        setLoadError(data.error || 'Failed to load questions')
       }
     } catch (error) {
       console.error('Error fetching questions:', error)
-      toast.error('Failed to load questions')
+      setLoadError('Failed to load questions')
     } finally {
       setLoading(false)
     }
@@ -304,59 +318,72 @@ export default function FormSetupPage() {
     const [movedQuestion] = reordered.splice(index, 1)
     reordered.splice(newIndex, 0, movedQuestion)
 
-    reordered.forEach((q, idx) => {
-      q.question_number = idx + 1
-    })
-
-    setQuestions(reordered)
+    setQuestions(reordered.map((q, idx) => ({ ...q, question_number: idx + 1 })))
     setHasChanges(true)
   }
 
   const handleDeleteQuestion = (index: number) => {
-    if (!confirm('Are you sure you want to delete this question?')) return
+    const q = questions[index]
+    const warning = q.id
+      ? 'Delete this question? Saved answers to it will also be deleted when you save.'
+      : 'Remove this question?'
+    if (!confirm(warning)) return
 
-    const updated = questions.filter((_, i) => i !== index)
-    updated.forEach((q, idx) => {
-      q.question_number = idx + 1
-    })
-
-    setQuestions(updated)
+    setQuestions(
+      questions.filter((_, i) => i !== index).map((item, idx) => ({ ...item, question_number: idx + 1 }))
+    )
     setHasChanges(true)
   }
 
   const handleSaveChanges = async () => {
+    if (saving) return
+    const emptyIndex = questions.findIndex((q) => !q.question_text.trim())
+    if (emptyIndex !== -1) {
+      toast.error(`Question #${emptyIndex + 1} needs question text`)
+      return
+    }
+
     setSaving(true)
     try {
-      const deletePromises = originalQuestions
-        .filter((q) => q.id)
-        .map((q) => fetch(`/api/admin/form-questions/${q.id}`, { method: 'DELETE' }))
+      // One request: the server updates kept questions in place (keeping their answers),
+      // deletes removed ones, adds new ones and renumbers safely
+      const response = await fetch('/api/admin/form-questions', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          questions: questions.map((q) => ({
+            id: q.id,
+            question_text: q.question_text,
+            possible_answers: q.possible_answers || null,
+            is_required: q.is_required,
+            visibility: q.visibility,
+            send_to_staff: q.send_to_staff,
+            schedule_restrictions: q.schedule_restrictions,
+          })),
+        }),
+      })
+      const data = await response.json().catch(() => ({}))
+      if (!response.ok) {
+        throw new Error(data.error || 'Failed to save changes')
+      }
 
-      await Promise.all(deletePromises)
-
-      const insertPromises = questions.map((q, idx) =>
-        fetch('/api/admin/form-questions', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            ...q,
-            question_number: idx + 1,
-          }),
-        })
-      )
-
-      await Promise.all(insertPromises)
-
-      toast.success('All changes saved successfully')
-      await fetchQuestions()
-    } catch (error: any) {
-      toast.error(error.message || 'Failed to save changes')
+      toast.success('Changes saved')
+      if (Array.isArray(data.questions)) {
+        setQuestions(normalizeQuestions(data.questions))
+        setHasChanges(false)
+      } else {
+        await fetchQuestions()
+      }
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'Failed to save changes')
     } finally {
       setSaving(false)
     }
   }
 
   const handleAddNewQuestion = () => {
-    if (!newQuestion.question_text.trim()) {
+    const text = newQuestion.question_text.trim()
+    if (!text) {
       toast.error('Question text is required')
       return
     }
@@ -366,8 +393,14 @@ export default function FormSetupPage() {
       return
     }
 
+    if (questions.some((q) => q.question_text.trim().toLowerCase() === text.toLowerCase())) {
+      toast.error('A question with this text already exists')
+      return
+    }
+
     const questionToAdd = {
       ...newQuestion,
+      question_text: text,
       question_number: questions.length + 1,
     }
 
@@ -382,13 +415,24 @@ export default function FormSetupPage() {
       schedule_restrictions: [],
     })
     setHasChanges(true)
-    toast.success('Question added. Click "Save Changes" to persist.')
+    toast.success('Question added. Select "Save changes" to keep it.')
   }
 
   if (loading) {
     return (
       <div className="p-6">
-        <p className="text-center text-gray-500">Loading form setup...</p>
+        <p className="text-center text-muted-foreground">Loading form setup...</p>
+      </div>
+    )
+  }
+
+  if (loadError) {
+    return (
+      <div className="p-6 text-center space-y-3">
+        <p className="text-destructive">{loadError}</p>
+        <Button variant="outline" onClick={fetchQuestions}>
+          Try again
+        </Button>
       </div>
     )
   }
@@ -397,7 +441,7 @@ export default function FormSetupPage() {
     <div className="p-6 max-w-7xl mx-auto">
       <div className="mb-6">
         <h1 className="text-3xl font-bold">Appointment Form Setup</h1>
-        <p className="text-gray-600 mt-2">
+        <p className="text-muted-foreground mt-2">
           The appointment form accommodates up to twenty questions.{' '}
           <strong>
             To add a new question to the appointment form, fill in the information below and then
@@ -437,9 +481,14 @@ export default function FormSetupPage() {
       </Alert>
 
       {/* Existing Questions */}
+      {questions.length === 0 && (
+        <p className="mb-6 rounded-lg border border-dashed p-6 text-center text-sm text-muted-foreground">
+          No questions yet. Add the first one below.
+        </p>
+      )}
       <div className="space-y-4 mb-6">
         {questions.map((question, index) => (
-          <div key={index} className="border rounded-lg p-4 bg-white">
+          <div key={question.id ?? `new-${index}`} className="border rounded-lg p-4 bg-card">
             {/* Header Row */}
             <div className="flex items-center justify-between border-b pb-2 mb-3">
               <h3 className="font-semibold text-base">#{question.question_number}</h3>
@@ -466,7 +515,7 @@ export default function FormSetupPage() {
                   variant="outline"
                   size="sm"
                   onClick={() => handleDeleteQuestion(index)}
-                  className="h-8 w-8 p-0 text-red-600 hover:text-red-700 hover:bg-red-50"
+                  className="h-8 w-8 p-0 text-destructive hover:text-destructive hover:bg-destructive/10"
                 >
                   <Trash2 className="h-3.5 w-3.5" />
                 </Button>
@@ -567,11 +616,11 @@ export default function FormSetupPage() {
                     {question.schedule_restrictions.map((schedule) => (
                       <span
                         key={schedule}
-                        className="inline-flex items-center gap-1 px-2 py-1 bg-blue-100 text-blue-800 rounded text-xs"
+                        className="inline-flex items-center gap-1 px-2 py-1 bg-brand-50 text-brand-800 border border-brand-200 rounded text-xs"
                       >
                         {schedule.length > 20 ? schedule.substring(0, 20) + '...' : schedule}
                         <X
-                          className="h-3 w-3 cursor-pointer hover:text-blue-600"
+                          className="h-3 w-3 cursor-pointer hover:text-primary"
                           onClick={() =>
                             updateLocalQuestion(index, {
                               schedule_restrictions: question.schedule_restrictions.filter(
@@ -586,11 +635,11 @@ export default function FormSetupPage() {
                 )}
                 <div className="mt-2 text-xs">
                   {question.schedule_restrictions.length === 0 ? (
-                    <span className="text-green-600 font-medium">
+                    <span className="text-muted-foreground font-medium">
                       This question currently appears on <strong>all schedules</strong>.
                     </span>
                   ) : (
-                    <span className="text-red-600">
+                    <span className="text-brand-800">
                       This question currently appears on <strong>specific schedules</strong> (as
                       selected above).{' '}
                       <button
@@ -611,8 +660,8 @@ export default function FormSetupPage() {
 
       {/* New Question Section */}
       {questions.length < 20 && (
-        <div className="border-2 border-blue-300 rounded-lg p-4 bg-blue-50 mb-6">
-          <h3 className="font-semibold text-lg mb-4 text-blue-900">New Question</h3>
+        <div className="border rounded-lg p-4 bg-brand-50/60 border-brand-200 mb-6">
+          <h3 className="font-semibold text-lg mb-4 text-brand-900">New Question</h3>
 
           <div className="grid grid-cols-3 gap-4">
             {/* Column 1 */}
@@ -624,7 +673,7 @@ export default function FormSetupPage() {
                   onChange={(e) =>
                     setNewQuestion({ ...newQuestion, question_text: e.target.value })
                   }
-                  className="mt-1 bg-white"
+                  className="mt-1 bg-background"
                   placeholder="Enter question text..."
                 />
               </div>
@@ -635,7 +684,7 @@ export default function FormSetupPage() {
                   onChange={(e) =>
                     setNewQuestion({ ...newQuestion, possible_answers: e.target.value })
                   }
-                  className="mt-1 bg-white"
+                  className="mt-1 bg-background"
                   placeholder="See syntax rules above"
                 />
               </div>
@@ -651,7 +700,7 @@ export default function FormSetupPage() {
                     setNewQuestion({ ...newQuestion, is_required: value === 'Required' })
                   }
                 >
-                  <SelectTrigger className="mt-1 bg-white">
+                  <SelectTrigger className="mt-1 bg-background">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
@@ -666,7 +715,7 @@ export default function FormSetupPage() {
                   value={newQuestion.visibility}
                   onValueChange={(value) => setNewQuestion({ ...newQuestion, visibility: value })}
                 >
-                  <SelectTrigger className="mt-1 bg-white">
+                  <SelectTrigger className="mt-1 bg-background">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
@@ -683,7 +732,7 @@ export default function FormSetupPage() {
                     setNewQuestion({ ...newQuestion, send_to_staff: value === 'Yes' })
                   }
                 >
-                  <SelectTrigger className="mt-1 bg-white">
+                  <SelectTrigger className="mt-1 bg-background">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
@@ -710,11 +759,11 @@ export default function FormSetupPage() {
                   {newQuestion.schedule_restrictions.map((schedule) => (
                     <span
                       key={schedule}
-                      className="inline-flex items-center gap-1 px-2 py-1 bg-blue-100 text-blue-800 rounded text-xs"
+                      className="inline-flex items-center gap-1 px-2 py-1 bg-brand-50 text-brand-800 border border-brand-200 rounded text-xs"
                     >
                       {schedule.length > 20 ? schedule.substring(0, 20) + '...' : schedule}
                       <X
-                        className="h-3 w-3 cursor-pointer hover:text-blue-600"
+                        className="h-3 w-3 cursor-pointer hover:text-primary"
                         onClick={() =>
                           setNewQuestion({
                             ...newQuestion,
@@ -730,11 +779,11 @@ export default function FormSetupPage() {
               )}
               <div className="mt-2 text-xs">
                 {newQuestion.schedule_restrictions.length === 0 ? (
-                  <span className="text-green-600 font-medium">
+                  <span className="text-muted-foreground font-medium">
                     This question currently appears on <strong>all schedules</strong>.
                   </span>
                 ) : (
-                  <span className="text-red-600">
+                  <span className="text-brand-800">
                     This question currently appears on <strong>specific schedules</strong> (as
                     selected above).{' '}
                     <button
@@ -764,12 +813,12 @@ export default function FormSetupPage() {
           size="lg"
           className="px-8"
         >
-          {saving ? 'Saving...' : 'Save Changes'}
+          {saving ? 'Saving...' : 'Save changes'}
         </Button>
       </div>
 
       {!hasChanges && questions.length > 0 && (
-        <p className="text-center text-sm text-gray-500 mt-2">No changes to save</p>
+        <p className="text-center text-sm text-muted-foreground mt-2">No changes to save</p>
       )}
     </div>
   )

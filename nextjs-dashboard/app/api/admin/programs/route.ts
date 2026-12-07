@@ -1,16 +1,23 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createServerClient } from '@/lib/supabase/server'
+import { requireAuth, authErrorStatus } from '@/lib/auth'
 
 // GET /api/admin/programs?type=primary|additional
 // Fetch programs for Primary or Additional Major dropdowns
 export async function GET(request: NextRequest) {
+  try {
+    await requireAuth()
+  } catch (error) {
+    return NextResponse.json({ error: 'Not allowed' }, { status: authErrorStatus(error) })
+  }
+
   try {
     const supabase = await createServerClient()
     if (!supabase) {
       return NextResponse.json({ error: 'Database connection failed' }, { status: 500 })
     }
     const searchParams = request.nextUrl.searchParams
-    const type = searchParams.get('type') || 'primary' // 'primary' or 'additional'
+    const type = searchParams.get('type') === 'additional' ? 'additional' : 'primary'
 
     // Choose the appropriate view based on type
     // Primary uses programs_display (from programs table)

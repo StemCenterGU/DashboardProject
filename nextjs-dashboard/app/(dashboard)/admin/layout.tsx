@@ -8,7 +8,7 @@
 import { useUser } from '@/contexts/AuthContext'
 import { useRouter } from 'next/navigation'
 import { useEffect } from 'react'
-import { isFullAccess } from '@/lib/roles'
+import { isFullAccess, getHomePath } from '@/lib/roles'
 import { Loader2 } from 'lucide-react'
 
 export default function AdminLayout({
@@ -20,17 +20,17 @@ export default function AdminLayout({
   const router = useRouter()
 
   useEffect(() => {
-    // Redirect non-admin users
+    // Send non-admin users to their own landing page (tutors cannot open /dashboard)
     if (!isLoading && !isFullAccess(role)) {
-      router.push('/dashboard')
+      router.replace(getHomePath(role))
     }
   }, [role, isLoading, router])
 
   // Show loading while checking auth
   if (isLoading) {
     return (
-      <div className="flex items-center justify-center min-h-screen">
-        <Loader2 className="h-8 w-8 animate-spin text-gray-500" />
+      <div className="flex items-center justify-center min-h-[50vh]">
+        <Loader2 className="h-8 w-8 animate-spin text-muted-foreground" />
       </div>
     )
   }

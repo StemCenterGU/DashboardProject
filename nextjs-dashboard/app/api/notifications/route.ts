@@ -2,6 +2,8 @@ import { NextRequest, NextResponse } from 'next/server'
 import { createServerClient } from '@/lib/supabase-server'
 import { requireAuth } from '@/lib/auth'
 
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
 /**
  * GET /api/notifications
  * Fetch user's notifications
@@ -22,8 +24,8 @@ export async function GET(request: NextRequest) {
     }
 
     const { searchParams } = new URL(request.url)
-    const limit = parseInt(searchParams.get('limit') || '20')
-    const offset = parseInt(searchParams.get('offset') || '0')
+    const limit = Math.min(100, Math.max(1, parseInt(searchParams.get('limit') || '20', 10) || 20))
+    const offset = Math.max(0, parseInt(searchParams.get('offset') || '0', 10) || 0)
     const unreadOnly = searchParams.get('unreadOnly') === 'true'
 
     let query = supabase
@@ -47,9 +49,9 @@ export async function GET(request: NextRequest) {
       limit,
       offset,
     })
-  } catch (error: any) {
+  } catch (error) {
     console.error('Get notifications error:', error)
-    return NextResponse.json({ error: error.message }, { status: 500 })
+    return NextResponse.json({ error: 'Failed to load notifications' }, { status: 500 })
   }
 }
 
@@ -72,7 +74,10 @@ export async function PUT(request: NextRequest) {
       return NextResponse.json({ error: 'Database connection failed' }, { status: 500 })
     }
 
-    const body = await request.json()
+    const body = await request.json().catch(() => null)
+    if (!body || typeof body !== 'object') {
+      return NextResponse.json({ error: 'Invalid request body' }, { status: 400 })
+    }
     const { notificationId, notificationIds, markAllRead } = body
 
     if (markAllRead) {
@@ -89,7 +94,7 @@ export async function PUT(request: NextRequest) {
         success: true,
         message: 'All notifications marked as read',
       })
-    } else if (notificationId) {
+    } else if (typeof notificationId === 'string' && UUID_RE.test(notificationId)) {
       // Mark single notification as read
       const { error } = await supabase
         .from('notifications')
@@ -103,7 +108,12 @@ export async function PUT(request: NextRequest) {
         success: true,
         message: 'Notification marked as read',
       })
-    } else if (notificationIds && Array.isArray(notificationIds)) {
+    } else if (
+      Array.isArray(notificationIds) &&
+      notificationIds.length > 0 &&
+      notificationIds.length <= 100 &&
+      notificationIds.every((id: unknown) => typeof id === 'string' && UUID_RE.test(id))
+    ) {
       // Mark multiple notifications as read
       const { error } = await supabase
         .from('notifications')
@@ -123,8 +133,8 @@ export async function PUT(request: NextRequest) {
         { status: 400 }
       )
     }
-  } catch (error: any) {
+  } catch (error) {
     console.error('Update notifications error:', error)
-    return NextResponse.json({ error: error.message }, { status: 500 })
+    return NextResponse.json({ error: 'Failed to update notifications' }, { status: 500 })
   }
 }

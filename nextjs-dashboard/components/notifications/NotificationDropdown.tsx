@@ -2,7 +2,7 @@
 
 import { useState, useEffect } from "react"
 import { Button } from "@/components/ui/button"
-import { Loader2, CheckCheck, Trash2 } from "lucide-react"
+import { Loader2, CheckCheck } from "lucide-react"
 import { NotificationItem } from "./NotificationItem"
 import { useToast } from "@/components/ui/use-toast"
 import { ScrollArea } from "@/components/ui/scroll-area"
@@ -19,25 +19,30 @@ interface Notification {
 
 interface NotificationDropdownProps {
   onClose: () => void
-  onNotificationsRead: () => void
+  onNotificationsRead: (count: number | 'all') => void
 }
 
 export function NotificationDropdown({ onClose, onNotificationsRead }: NotificationDropdownProps) {
   const [notifications, setNotifications] = useState<Notification[]>([])
   const [loading, setLoading] = useState(true)
+  const [loadError, setLoadError] = useState(false)
   const [markingAllRead, setMarkingAllRead] = useState(false)
   const { toast } = useToast()
 
   const fetchNotifications = async () => {
     setLoading(true)
+    setLoadError(false)
     try {
       const response = await fetch('/api/notifications?limit=20')
       if (response.ok) {
         const data = await response.json()
         setNotifications(data.notifications || [])
+      } else {
+        setLoadError(true)
       }
     } catch (error) {
       console.error('Failed to fetch notifications:', error)
+      setLoadError(true)
     } finally {
       setLoading(false)
     }
@@ -48,6 +53,8 @@ export function NotificationDropdown({ onClose, onNotificationsRead }: Notificat
   }, [])
 
   const handleMarkAsRead = async (notificationId: string) => {
+    const target = notifications.find((n) => n.notification_id === notificationId)
+    if (!target || target.read) return
     try {
       const response = await fetch('/api/notifications', {
         method: 'PUT',
@@ -61,7 +68,7 @@ export function NotificationDropdown({ onClose, onNotificationsRead }: Notificat
             notif.notification_id === notificationId ? { ...notif, read: true } : notif
           )
         )
-        onNotificationsRead()
+        onNotificationsRead(1)
       }
     } catch (error) {
       console.error('Failed to mark notification as read:', error)
@@ -77,14 +84,11 @@ export function NotificationDropdown({ onClose, onNotificationsRead }: Notificat
         body: JSON.stringify({ markAllRead: true }),
       })
 
-      if (response.ok) {
-        setNotifications((prev) => prev.map((notif) => ({ ...notif, read: true })))
-        onNotificationsRead()
-        toast({
-          title: "All Marked as Read",
-          description: "All notifications have been marked as read.",
-        })
+      if (!response.ok) {
+        throw new Error('Request failed')
       }
+      setNotifications((prev) => prev.map((notif) => ({ ...notif, read: true })))
+      onNotificationsRead('all')
     } catch (error) {
       console.error('Failed to mark all as read:', error)
       toast({
@@ -135,6 +139,13 @@ export function NotificationDropdown({ onClose, onNotificationsRead }: Notificat
           <div className="flex items-center justify-center py-12">
             <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
           </div>
+        ) : loadError ? (
+          <div className="text-center py-12 px-4 space-y-2">
+            <p className="text-sm text-destructive">Could not load notifications</p>
+            <Button variant="outline" size="sm" onClick={fetchNotifications}>
+              Try again
+            </Button>
+          </div>
         ) : notifications.length === 0 ? (
           <div className="text-center py-12 px-4">
             <p className="text-sm text-muted-foreground">No notifications yet</p>
@@ -153,22 +164,6 @@ export function NotificationDropdown({ onClose, onNotificationsRead }: Notificat
         )}
       </ScrollArea>
 
-      {/* Footer */}
-      {notifications.length > 0 && (
-        <div className="p-3 border-t bg-gray-50">
-          <Button
-            variant="ghost"
-            size="sm"
-            className="w-full text-xs"
-            onClick={() => {
-              // Could navigate to a full notifications page in the future
-              onClose()
-            }}
-          >
-            View All Notifications
-          </Button>
-        </div>
-      )}
     </div>
   )
 }

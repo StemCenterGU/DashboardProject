@@ -1,20 +1,20 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { requirePermission } from '@/lib/auth'
-import { createServerClient } from '@/lib/supabase/server'
+import { requirePermission, authErrorStatus } from '@/lib/auth'
+import { createServerClient, createAdminClient } from '@/lib/supabase-server'
 
 /**
  * POST /api/admin/report-config/populate-from-tables
  * Populates client report questions 3, 4, and 5 with data from the normalized tables
  */
-export async function POST(request: NextRequest) {
+export async function POST(_request: NextRequest) {
   try {
     await requirePermission('EDIT_SYSTEM_SETTINGS')
   } catch (error) {
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+    return NextResponse.json({ error: 'Not allowed' }, { status: authErrorStatus(error) })
   }
 
   try {
-    const supabase = await createServerClient()
+    const supabase = createAdminClient() ?? (await createServerClient())
     if (!supabase) {
       return NextResponse.json({ error: 'Database connection failed' }, { status: 500 })
     }
@@ -27,7 +27,7 @@ export async function POST(request: NextRequest) {
 
     if (coursesError) {
       console.error('Error fetching courses:', coursesError)
-      return NextResponse.json({ error: 'Failed to fetch courses: ' + coursesError.message }, { status: 500 })
+      return NextResponse.json({ error: 'Failed to fetch courses' }, { status: 500 })
     }
 
     // Fetch all instructors from the instructors table
@@ -38,17 +38,17 @@ export async function POST(request: NextRequest) {
 
     if (instructorsError) {
       console.error('Error fetching instructors:', instructorsError)
-      return NextResponse.json({ error: 'Failed to fetch instructors: ' + instructorsError.message }, { status: 500 })
+      return NextResponse.json({ error: 'Failed to fetch instructors' }, { status: 500 })
     }
 
     // Build Question 3 possible_answers: "N/A,ACCT_313 (Accounting Information Systems),..."
-    const coursesString = 'N/A,' + courses.map(c => `${c.code} (${c.name})`).join(',')
+    const coursesString = 'N/A,' + (courses ?? []).map((c: { code: string; name: string }) => `${c.code} (${c.name})`).join(',')
 
     // Build Question 4 possible_answers: "N/A,Abdelal Ahmed (Speech-Language Pathology-Rusk): ABDELAL001,..."
-    const instructorsString = 'N/A,' + instructors.map(i => `${i.name} (${i.department}): ${i.email_id}`).join(',')
+    const instructorsString = 'N/A,' + (instructors ?? []).map((i: { name: string; department: string; email_id: string }) => `${i.name} (${i.department}): ${i.email_id}`).join(',')
 
     // Build Question 5 possible_answers: "AUTOEMAIL,ABDELAL001@gannon.edu,..."
-    const emailsString = 'AUTOEMAIL,' + instructors.map(i => i.email_address).join(',')
+    const emailsString = 'AUTOEMAIL,' + (instructors ?? []).map((i: { email_address: string | null }) => i.email_address).filter(Boolean).join(',')
 
     // Update Question 3 (Course)
     const { error: updateQ3Error } = await supabase
@@ -58,7 +58,7 @@ export async function POST(request: NextRequest) {
 
     if (updateQ3Error) {
       console.error('Error updating question 3:', updateQ3Error)
-      return NextResponse.json({ error: 'Failed to update question 3: ' + updateQ3Error.message }, { status: 500 })
+      return NextResponse.json({ error: 'Failed to update question 3' }, { status: 500 })
     }
 
     // Update Question 4 (Instructor)
@@ -69,7 +69,7 @@ export async function POST(request: NextRequest) {
 
     if (updateQ4Error) {
       console.error('Error updating question 4:', updateQ4Error)
-      return NextResponse.json({ error: 'Failed to update question 4: ' + updateQ4Error.message }, { status: 500 })
+      return NextResponse.json({ error: 'Failed to update question 4' }, { status: 500 })
     }
 
     // Update Question 5 (Automated instructor email)
@@ -80,20 +80,20 @@ export async function POST(request: NextRequest) {
 
     if (updateQ5Error) {
       console.error('Error updating question 5:', updateQ5Error)
-      return NextResponse.json({ error: 'Failed to update question 5: ' + updateQ5Error.message }, { status: 500 })
+      return NextResponse.json({ error: 'Failed to update question 5' }, { status: 500 })
     }
 
     return NextResponse.json({
       success: true,
       message: 'Successfully populated questions 3, 4, and 5 from normalized tables',
       stats: {
-        courses_count: courses.length,
-        instructors_count: instructors.length,
-        emails_count: instructors.length,
+        courses_count: courses?.length ?? 0,
+        instructors_count: instructors?.length ?? 0,
+        emails_count: instructors?.length ?? 0,
       },
     })
-  } catch (error: any) {
+  } catch (error) {
     console.error('POST populate-from-tables error:', error)
-    return NextResponse.json({ error: error.message || 'Internal server error' }, { status: 500 })
+    return NextResponse.json({ error: 'Internal server error' }, { status: 500 })
   }
 }

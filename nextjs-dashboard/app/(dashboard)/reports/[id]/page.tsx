@@ -1,12 +1,13 @@
 'use client'
 
-import { useState, useEffect } from 'react'
-import { useRouter } from 'next/navigation'
+import { useState, useEffect, useCallback } from 'react'
+import { useParams, useRouter } from 'next/navigation'
 import { ClientReportForm } from '@/components/reports/ClientReportForm'
 import { Button } from '@/components/ui/button'
 import { ArrowLeft, Trash2 } from 'lucide-react'
 import Link from 'next/link'
 import { toast } from 'sonner'
+import { LoadingSpinner } from '@/components/shared'
 import {
   AlertDialog,
   AlertDialogAction,
@@ -19,149 +20,163 @@ import {
   AlertDialogTrigger,
 } from '@/components/ui/alert-dialog'
 
-interface ReportViewPageProps {
-  params: Promise<{ id: string }>
-}
-
-export default function ReportViewPage({ params }: ReportViewPageProps) {
+export default function ReportViewPage() {
   const router = useRouter()
-  const [reportId, setReportId] = useState<string | null>(null)
+  const params = useParams<{ id: string }>()
+  const reportId = params?.id ?? null
+
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const [reportData, setReportData] = useState<any>(null)
+  const [canEdit, setCanEdit] = useState(false)
+  const [canDelete, setCanDelete] = useState(false)
   const [loading, setLoading] = useState(true)
+  const [loadError, setLoadError] = useState<string | null>(null)
+  const [deleting, setDeleting] = useState(false)
 
-  useEffect(() => {
-    params.then(({ id }) => {
-      setReportId(id)
-      fetchReport(id)
-    })
-  }, [params])
-
-  const fetchReport = async (id: string) => {
+  const fetchReport = useCallback(async (id: string) => {
     setLoading(true)
+    setLoadError(null)
     try {
-      const response = await fetch(`/api/reports/${id}`)
-      if (response.ok) {
-        const data = await response.json()
-        setReportData(data.report)
-      } else {
-        toast.error('Failed to load report')
-        router.push('/reports')
+      const response = await fetch(`/api/reports/${encodeURIComponent(id)}`)
+      const data = await response.json().catch(() => ({}))
+      if (!response.ok) {
+        setLoadError(response.status === 404 ? 'This report does not exist or you cannot view it.' : data.error || 'Failed to load report')
+        return
       }
+      setReportData(data.report)
+      setCanEdit(data.can_edit === true)
+      setCanDelete(data.can_delete === true)
     } catch (error) {
       console.error('Error fetching report:', error)
-      toast.error('Failed to load report')
+      setLoadError('Failed to load report')
     } finally {
       setLoading(false)
     }
-  }
+  }, [])
 
+  useEffect(() => {
+    if (reportId) fetchReport(reportId)
+  }, [reportId, fetchReport])
+
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const handleSave = async (data: any) => {
     if (!reportId) return
 
-    try {
-      const response = await fetch(`/api/reports/${reportId}`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(data),
-      })
+    const response = await fetch(`/api/reports/${encodeURIComponent(reportId)}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(data),
+    })
+    const result = await response.json().catch(() => ({}))
 
-      if (!response.ok) {
-        const error = await response.json()
-        throw new Error(error.error || 'Failed to update report')
-      }
-
-      toast.success('Report updated successfully')
-      fetchReport(reportId)
-    } catch (error: any) {
-      console.error('Error updating report:', error)
-      toast.error(error.message || 'Failed to update report')
-      throw error
+    if (!response.ok) {
+      const message = result.error || 'Failed to update report'
+      toast.error(message)
+      throw new Error(message)
     }
-  }
 
-  const handleSubmit = async (data: any) => {
-    // Same as save for existing reports
-    await handleSave(data)
+    toast.success('Report updated')
+    // Keep the form in sync with what the server stored (normalized/sanitized values)
+    if (result.report) {
+      setReportData((prev: Record<string, unknown> | null) => ({ ...(prev ?? {}), ...result.report }))
+    }
   }
 
   const handleDelete = async () => {
-    if (!reportId) return
-
+    if (!reportId || deleting) return
+    setDeleting(true)
     try {
-      const response = await fetch(`/api/reports/${reportId}`, {
+      const response = await fetch(`/api/reports/${encodeURIComponent(reportId)}`, {
         method: 'DELETE',
       })
-
+      const result = await response.json().catch(() => ({}))
       if (!response.ok) {
-        const error = await response.json()
-        throw new Error(error.error || 'Failed to delete report')
+        throw new Error(result.error || 'Failed to delete report')
       }
 
-      toast.success('Report deleted successfully')
+      toast.success('Report deleted')
       router.push('/reports')
-    } catch (error: any) {
-      console.error('Error deleting report:', error)
-      toast.error(error.message || 'Failed to delete report')
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'Failed to delete report')
+      setDeleting(false)
     }
   }
 
-  if (loading) {
+  if (loading && !reportData) {
     return (
       <div className="p-6 max-w-7xl mx-auto">
-        <div className="text-center py-12">
-          <p className="text-gray-500">Loading report...</p>
-        </div>
+        <LoadingSpinner size="lg" text="Loading report..." className="py-12" />
       </div>
     )
   }
 
-  if (!reportData) {
-    return null
+  if (loadError || !reportData) {
+    return (
+      <div className="p-6 max-w-7xl mx-auto text-center space-y-4 py-12">
+        <p className="text-destructive">{loadError || 'Report not found'}</p>
+        <Button variant="outline" asChild>
+          <Link href="/reports">
+            <ArrowLeft className="h-4 w-4 mr-2" />
+            Back to reports
+          </Link>
+        </Button>
+      </div>
+    )
   }
 
   return (
     <div className="p-6 max-w-7xl mx-auto">
       <div className="mb-6 flex justify-between items-center">
-        <Link href="/reports">
-          <Button variant="ghost" size="sm">
+        <Button variant="ghost" size="sm" asChild>
+          <Link href="/reports">
             <ArrowLeft className="h-4 w-4 mr-2" />
-            Back to Reports
-          </Button>
-        </Link>
+            Back to reports
+          </Link>
+        </Button>
 
-        <AlertDialog>
-          <AlertDialogTrigger asChild>
-            <Button variant="destructive" size="sm">
-              <Trash2 className="h-4 w-4 mr-2" />
-              Delete Report
-            </Button>
-          </AlertDialogTrigger>
-          <AlertDialogContent>
-            <AlertDialogHeader>
-              <AlertDialogTitle>Are you sure?</AlertDialogTitle>
-              <AlertDialogDescription>
-                This action cannot be undone. This will permanently delete the report.
-              </AlertDialogDescription>
-            </AlertDialogHeader>
-            <AlertDialogFooter>
-              <AlertDialogCancel>Cancel</AlertDialogCancel>
-              <AlertDialogAction onClick={handleDelete} className="bg-red-600 hover:bg-red-700">
-                Delete
-              </AlertDialogAction>
-            </AlertDialogFooter>
-          </AlertDialogContent>
-        </AlertDialog>
+        {canDelete && (
+          <AlertDialog>
+            <AlertDialogTrigger asChild>
+              <Button variant="destructive" size="sm" disabled={deleting}>
+                <Trash2 className="h-4 w-4 mr-2" />
+                {deleting ? 'Deleting...' : 'Delete report'}
+              </Button>
+            </AlertDialogTrigger>
+            <AlertDialogContent>
+              <AlertDialogHeader>
+                <AlertDialogTitle>Delete this report?</AlertDialogTitle>
+                <AlertDialogDescription>
+                  This cannot be undone. The report for {reportData.client_name} will be permanently deleted.
+                </AlertDialogDescription>
+              </AlertDialogHeader>
+              <AlertDialogFooter>
+                <AlertDialogCancel>Cancel</AlertDialogCancel>
+                <AlertDialogAction
+                  onClick={handleDelete}
+                  className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+                >
+                  Delete
+                </AlertDialogAction>
+              </AlertDialogFooter>
+            </AlertDialogContent>
+          </AlertDialog>
+        )}
       </div>
 
       <div className="mb-6">
-        <h1 className="text-3xl font-bold">Edit Client Report</h1>
-        <p className="text-gray-600 mt-2">Update the report details below.</p>
+        <h1 className="text-3xl font-bold">{canEdit ? 'Edit client report' : 'Client report'}</h1>
+        <p className="text-muted-foreground mt-2">
+          {canEdit
+            ? 'Update the report details below.'
+            : 'You can view this report. Only its author or an administrator can change it.'}
+        </p>
       </div>
 
       <ClientReportForm
         initialData={reportData}
         onSave={handleSave}
-        onSubmit={handleSubmit}
+        onSubmit={handleSave}
+        readOnly={!canEdit}
       />
     </div>
   )

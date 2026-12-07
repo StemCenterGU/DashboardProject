@@ -1,42 +1,42 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { requireAuth } from '@/lib/auth'
-import { createServerClient } from '@/lib/supabase/server'
-import { hasPermission } from '@/lib/roles'
+import { requirePermission, authErrorStatus } from '@/lib/auth'
+import { createAdminClient, createServerClient } from '@/lib/supabase-server'
+import { MAX_RICH_TEXT_LENGTH, sanitizeHtml } from '@/components/shared/sanitize-html'
+import { QuestionError, validateQuestionList } from '../form-questions/question-sync'
+
+const DEFAULT_SUBJECT = 'Automated Tutoring Report - [username], [date]'
+const MAX_SUBJECT_LENGTH = 300
+
+async function getDb() {
+  return createAdminClient() ?? (await createServerClient())
+}
 
 // GET /api/admin/report-config - Retrieve report configuration and questions
-export async function GET(request: NextRequest) {
-  let user
+export async function GET() {
   try {
-    user = await requireAuth()
+    await requirePermission('EDIT_SYSTEM_SETTINGS')
   } catch (error) {
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+    return NextResponse.json({ error: 'Not allowed' }, { status: authErrorStatus(error) })
   }
 
   try {
-    const supabase = await createServerClient()
+    const supabase = await getDb()
     if (!supabase) {
-      return NextResponse.json({ error: 'Database connection failed' }, { status: 500 })
+      return NextResponse.json({ error: 'Database connection failed' }, { status: 503 })
     }
 
-    // Check permissions
-    const userRole = user.role ?? ''
-    if (!hasPermission(userRole, 'EDIT_SYSTEM_SETTINGS')) {
-      return NextResponse.json({ error: 'Insufficient permissions' }, { status: 403 })
-    }
-
-    // Fetch email configuration
     const { data: config, error: configError } = await supabase
       .from('client_report_config')
       .select('*')
+      .order('id', { ascending: true })
       .limit(1)
-      .single()
+      .maybeSingle()
 
-    if (configError && configError.code !== 'PGRST116') {
+    if (configError) {
       console.error('Error fetching report config:', configError)
-      return NextResponse.json({ error: configError.message }, { status: 500 })
+      return NextResponse.json({ error: 'Failed to load report configuration' }, { status: 500 })
     }
 
-    // Fetch questions
     const { data: questions, error: questionsError } = await supabase
       .from('client_report_questions')
       .select('*')
@@ -44,90 +44,126 @@ export async function GET(request: NextRequest) {
 
     if (questionsError) {
       console.error('Error fetching report questions:', questionsError)
-      return NextResponse.json({ error: questionsError.message }, { status: 500 })
+      return NextResponse.json({ error: 'Failed to load report questions' }, { status: 500 })
     }
 
     return NextResponse.json({
-      email_body: config?.email_body || '',
-      email_subject: config?.email_subject || 'Automated Tutoring Report - [username], [date]',
+      config_id: config?.id ?? null,
+      email_body: config?.email_body ?? null,
+      // An empty subject is meaningful (it disables the email); only fall back when never configured
+      email_subject: config ? config.email_subject ?? '' : DEFAULT_SUBJECT,
       questions: questions || [],
     })
-  } catch (error: any) {
+  } catch (error) {
     console.error('GET report config error:', error)
-    return NextResponse.json({ error: error.message || 'Internal server error' }, { status: 500 })
+    return NextResponse.json({ error: 'Internal server error' }, { status: 500 })
   }
 }
 
 // PUT /api/admin/report-config - Update report configuration and questions
 export async function PUT(request: NextRequest) {
-  let user
   try {
-    user = await requireAuth()
+    await requirePermission('EDIT_SYSTEM_SETTINGS')
   } catch (error) {
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+    return NextResponse.json({ error: 'Not allowed' }, { status: authErrorStatus(error) })
   }
 
   try {
-    const supabase = await createServerClient()
+    const supabase = await getDb()
     if (!supabase) {
-      return NextResponse.json({ error: 'Database connection failed' }, { status: 500 })
+      return NextResponse.json({ error: 'Database connection failed' }, { status: 503 })
     }
 
-    // Check permissions
-    const userRole = user.role ?? ''
-    if (!hasPermission(userRole, 'EDIT_SYSTEM_SETTINGS')) {
-      return NextResponse.json({ error: 'Insufficient permissions' }, { status: 403 })
+    const body = await request.json().catch(() => null)
+    if (!body || typeof body !== 'object') {
+      return NextResponse.json({ error: 'Invalid request body' }, { status: 400 })
     }
 
-    const body = await request.json()
-    const { email_body, email_subject, questions } = body
+    // ---- Validate everything before touching the database ----
+    if (typeof body.email_subject !== 'string' || body.email_subject.length > MAX_SUBJECT_LENGTH) {
+      return NextResponse.json(
+        { error: `Email subject must be text of at most ${MAX_SUBJECT_LENGTH} characters` },
+        { status: 400 }
+      )
+    }
+    const emailSubject = body.email_subject.replace(/[\r\n]+/g, ' ').trim()
 
-    // Update email configuration
-    const { error: configError } = await supabase
+    if (typeof body.email_body !== 'string') {
+      return NextResponse.json({ error: 'Email body must be text' }, { status: 400 })
+    }
+    if (body.email_body.length > MAX_RICH_TEXT_LENGTH) {
+      return NextResponse.json({ error: 'Email body is too long' }, { status: 400 })
+    }
+    const emailBody = sanitizeHtml(body.email_body)
+
+    const questions = validateQuestionList(body.questions ?? [], () => ({}))
+    const autoEmailCount = questions.filter((q) =>
+      String(q.fields.possible_answers ?? '').toUpperCase().startsWith('AUTOEMAIL')
+    ).length
+    if (autoEmailCount > 1) {
+      return NextResponse.json({ error: 'Only one question can use AUTOEMAIL' }, { status: 400 })
+    }
+
+    // ---- Email configuration (single row) ----
+    const { data: existingConfig } = await supabase
       .from('client_report_config')
-      .upsert({
-        id: 1,
-        email_body,
-        email_subject,
-        updated_at: new Date().toISOString(),
-      })
+      .select('id')
+      .order('id', { ascending: true })
+      .limit(1)
+      .maybeSingle()
+
+    const configRow = {
+      email_body: emailBody,
+      email_subject: emailSubject,
+      updated_at: new Date().toISOString(),
+    }
+    const { error: configError } = existingConfig
+      ? await supabase.from('client_report_config').update(configRow).eq('id', existingConfig.id)
+      : await supabase.from('client_report_config').insert(configRow)
 
     if (configError) {
       console.error('Error updating report config:', configError)
-      return NextResponse.json({ error: configError.message }, { status: 500 })
+      return NextResponse.json({ error: 'Failed to save email settings' }, { status: 500 })
     }
 
-    // Delete all existing questions and insert new ones
+    // ---- Questions: replace the list, restoring the old one if the insert fails ----
+    const { data: previous, error: previousError } = await supabase
+      .from('client_report_questions')
+      .select('question_number, question_text, possible_answers, is_required')
+    if (previousError) {
+      return NextResponse.json({ error: 'Failed to load report questions' }, { status: 500 })
+    }
+
     const { error: deleteError } = await supabase
       .from('client_report_questions')
       .delete()
-      .neq('id', 0) // Delete all
+      .gte('question_number', -2147483648)
 
     if (deleteError) {
       console.error('Error deleting questions:', deleteError)
-      return NextResponse.json({ error: deleteError.message }, { status: 500 })
+      return NextResponse.json({ error: 'Failed to save questions' }, { status: 500 })
     }
 
-    // Insert new questions if any
-    if (questions && questions.length > 0) {
+    if (questions.length > 0) {
       const { error: insertError } = await supabase
         .from('client_report_questions')
-        .insert(questions.map((q: any) => ({
-          question_number: q.question_number,
-          question_text: q.question_text,
-          possible_answers: q.possible_answers,
-          is_required: q.is_required,
-        })))
+        .insert(questions.map((q, index) => ({ ...q.fields, question_number: index + 1 })))
 
       if (insertError) {
         console.error('Error inserting questions:', insertError)
-        return NextResponse.json({ error: insertError.message }, { status: 500 })
+        if (previous && previous.length > 0) {
+          await supabase.from('client_report_questions').insert(previous)
+        }
+        return NextResponse.json({ error: 'Failed to save questions' }, { status: 500 })
       }
     }
 
     return NextResponse.json({ success: true })
-  } catch (error: any) {
+  } catch (error) {
+    if (error instanceof QuestionError) {
+      return NextResponse.json({ error: error.message }, { status: error.status })
+    }
     console.error('PUT report config error:', error)
-    return NextResponse.json({ error: error.message || 'Internal server error' }, { status: 500 })
+    return NextResponse.json({ error: 'Internal server error' }, { status: 500 })
   }
 }

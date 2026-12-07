@@ -7,13 +7,13 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Textarea } from '@/components/ui/textarea'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
-import { ArrowUp, ArrowDown, Info } from 'lucide-react'
+import { ArrowUp, ArrowDown, Info, Trash2 } from 'lucide-react'
 import { toast } from 'sonner'
 
 // Import RichTextEditor as client-only to avoid SSR hydration issues
 const RichTextEditor = dynamic(() => import('@/components/rich-text-editor'), {
   ssr: false,
-  loading: () => <div className="border rounded-md p-4 text-gray-500">Loading editor...</div>,
+  loading: () => <div className="border rounded-md p-4 text-muted-foreground">Loading editor...</div>,
 })
 
 interface ReportQuestion {
@@ -45,11 +45,15 @@ const DEFAULT_EMAIL_TEMPLATE = `<p><strong>Automated Tutoring Report Form</stron
 <p></p>
 <p style="color: red;">If you believe you may have been sent this in error (such as if [username] is not your student), please consider replying to this email so that appointment records can be rectified; most likely, the incorrect instructor was selected from an internal listing.</p>`
 
+const DEFAULT_SUBJECT = 'Automated Tutoring Report - [username], [date]'
+
 export default function ReportOptionsPage() {
   const [emailBody, setEmailBody] = useState(DEFAULT_EMAIL_TEMPLATE)
-  const [emailSubject, setEmailSubject] = useState('Automated Tutoring Report - [username], [date]')
+  const [emailSubject, setEmailSubject] = useState(DEFAULT_SUBJECT)
   const [questions, setQuestions] = useState<ReportQuestion[]>([])
   const [loading, setLoading] = useState(true)
+  const [loadError, setLoadError] = useState<string | null>(null)
+  const [saving, setSaving] = useState(false)
   const [hasChanges, setHasChanges] = useState(false)
 
   // New question state
@@ -68,15 +72,29 @@ export default function ReportOptionsPage() {
     setLoading(true)
     try {
       // Fetch email config and questions
+      setLoadError(null)
       const response = await fetch('/api/admin/report-config')
+      const data = await response.json().catch(() => ({}))
       if (response.ok) {
-        const data = await response.json()
-        setEmailBody(data.email_body || '')
-        setEmailSubject(data.email_subject || 'Automated Tutoring Report - [username], [date]')
-        setQuestions(data.questions || [])
+        // Never configured: start from the default template
+        setEmailBody(data.email_body ?? DEFAULT_EMAIL_TEMPLATE)
+        setEmailSubject(typeof data.email_subject === 'string' ? data.email_subject : DEFAULT_SUBJECT)
+        setQuestions(
+          (Array.isArray(data.questions) ? data.questions : []).map((q: ReportQuestion, i: number) => ({
+            id: q.id,
+            question_number: q.question_number ?? i + 1,
+            question_text: q.question_text ?? '',
+            possible_answers: q.possible_answers ?? null,
+            is_required: q.is_required === true,
+          }))
+        )
+        setHasChanges(false)
+      } else {
+        setLoadError(data.error || 'Failed to load report configuration')
       }
     } catch (error) {
       console.error('Error fetching report config:', error)
+      setLoadError('Failed to load report configuration')
     } finally {
       setLoading(false)
     }
@@ -99,18 +117,24 @@ export default function ReportOptionsPage() {
     updated[index] = updated[newIndex]
     updated[newIndex] = temp
 
-    // Update question numbers
-    updated.forEach((q, i) => {
-      q.question_number = i + 1
-    })
+    setQuestions(updated.map((q, i) => ({ ...q, question_number: i + 1 })))
+    setHasChanges(true)
+  }
 
-    setQuestions(updated)
+  const removeQuestion = (index: number) => {
+    if (!confirm('Remove this question from the report form?')) return
+    setQuestions(questions.filter((_, i) => i !== index).map((q, i) => ({ ...q, question_number: i + 1 })))
     setHasChanges(true)
   }
 
   const addNewQuestion = () => {
-    if (!newQuestion.question_text.trim()) {
+    const text = newQuestion.question_text.trim()
+    if (!text) {
       toast.error('Question text is required')
+      return
+    }
+    if (questions.some((q) => q.question_text.trim().toLowerCase() === text.toLowerCase())) {
+      toast.error('A question with this text already exists')
       return
     }
 
@@ -121,6 +145,7 @@ export default function ReportOptionsPage() {
 
     const questionToAdd = {
       ...newQuestion,
+      question_text: text,
       question_number: questions.length + 1,
     }
 
@@ -132,10 +157,18 @@ export default function ReportOptionsPage() {
       is_required: false,
     })
     setHasChanges(true)
-    toast.success('Question added. Click "Save Changes" to persist.')
+    toast.success('Question added. Select "Save changes" to keep it.')
   }
 
   const handleSaveChanges = async () => {
+    if (saving) return
+    const emptyIndex = questions.findIndex((q) => !q.question_text.trim())
+    if (emptyIndex !== -1) {
+      toast.error(`Question #${emptyIndex + 1} needs question text`)
+      return
+    }
+
+    setSaving(true)
     try {
       const response = await fetch('/api/admin/report-config', {
         method: 'PUT',
@@ -146,24 +179,26 @@ export default function ReportOptionsPage() {
           questions,
         }),
       })
-
+      const data = await response.json().catch(() => ({}))
       if (!response.ok) {
-        throw new Error('Failed to save changes')
+        throw new Error(data.error || 'Failed to save changes')
       }
 
-      toast.success('Changes saved successfully')
+      toast.success('Changes saved')
       setHasChanges(false)
       fetchReportConfig()
     } catch (error) {
       console.error('Error saving changes:', error)
-      toast.error('Failed to save changes')
+      toast.error(error instanceof Error ? error.message : 'Failed to save changes')
+    } finally {
+      setSaving(false)
     }
   }
 
   const handleResetToDefault = () => {
     if (confirm('Are you sure you want to reset the email template to default? This will discard any custom changes.')) {
       setEmailBody(DEFAULT_EMAIL_TEMPLATE)
-      setEmailSubject('Automated Tutoring Report - [username], [date]')
+      setEmailSubject(DEFAULT_SUBJECT)
       setHasChanges(true)
       toast.success('Template reset to default. Click "Save Changes" to apply.')
     }
@@ -172,7 +207,18 @@ export default function ReportOptionsPage() {
   if (loading) {
     return (
       <div className="p-6">
-        <p className="text-center text-gray-500">Loading report configuration...</p>
+        <p className="text-center text-muted-foreground">Loading report configuration...</p>
+      </div>
+    )
+  }
+
+  if (loadError) {
+    return (
+      <div className="p-6 text-center space-y-3">
+        <p className="text-destructive">{loadError}</p>
+        <Button variant="outline" onClick={fetchReportConfig}>
+          Try again
+        </Button>
       </div>
     )
   }
@@ -181,21 +227,17 @@ export default function ReportOptionsPage() {
     <div className="p-6 max-w-7xl mx-auto">
       {/* Header */}
       <div className="mb-6">
-        <p className="text-sm text-gray-600 mb-4">
-          <strong>Use the options below to configure the questions asked on the client report form.</strong>{' '}
-          The form is not accessible by the client and collects post-session information from staff.{' '}
-          <strong>Have questions?</strong> More information is available{' '}
-          <a href="#" className="text-blue-600 underline">
-            in the manual
-          </a>
-          .
+        <h1 className="text-3xl font-bold">Client Report Options</h1>
+        <p className="text-sm text-muted-foreground mt-2">
+          Configure the email sent after a session and the questions on the client report form.
+          The form is filled in by staff after a session; clients never see it.
         </p>
       </div>
 
       {/* Client Report Email */}
-      <div className="mb-8 p-6 border rounded-lg bg-white">
-        <h2 className="text-xl font-semibold mb-2 text-blue-700">Client Report Email</h2>
-        <p className="text-sm text-gray-600 mb-4">
+      <div className="mb-8 p-6 border rounded-lg bg-card">
+        <h2 className="text-xl font-semibold mb-2 text-primary">Client Report Email</h2>
+        <p className="text-sm text-muted-foreground mb-4">
           To disable this email, leave the subject blank. To use variable or appointment-specific information
           in this email, insert any of the available codes into the email.{' '}
           <Info className="inline h-4 w-4" />
@@ -222,14 +264,14 @@ export default function ReportOptionsPage() {
             showVariableInsertion={true}
             placeholder="Enter email template..."
           />
-          <p className="mt-2 text-xs text-gray-500">
-            <strong>Available variables:</strong> [date], [start], [end], [username], [q73_response], [q27_response], [q71_response], [q30_response]
+          <p className="mt-2 text-xs text-muted-foreground">
+            <strong>Available variables:</strong> [date], [start], [end], [username], [resource], [q26_response], [q73_response], [q27_response], [q71_response], [q30_response]
           </p>
         </div>
       </div>
 
       {/* Client Report Email Subject */}
-      <div className="mb-8 p-6 border rounded-lg bg-white">
+      <div className="mb-8 p-6 border rounded-lg bg-card">
         <h2 className="text-xl font-semibold mb-2">Client Report Email Subject</h2>
         <Input
           value={emailSubject}
@@ -243,22 +285,11 @@ export default function ReportOptionsPage() {
       </div>
 
       {/* Client Report Questions */}
-      <div className="mb-8 p-6 border rounded-lg bg-white">
+      <div className="mb-8 p-6 border rounded-lg bg-card">
         <h2 className="text-xl font-semibold mb-2">Client Report Questions</h2>
 
-        {/* Info Box */}
-        <div className="mb-6 p-4 bg-yellow-50 border border-yellow-200 rounded">
-          <p className="text-sm font-semibold mb-2">
-            Considering making major revisions to your form questions, answers, and answer types?{' '}
-            <a href="#" className="text-blue-600 underline">
-              Visit our manual
-            </a>{' '}
-            to view our recommendations.
-          </p>
-        </div>
-
         {/* Instructions */}
-        <div className="mb-6 p-4 bg-gray-50 border rounded text-sm space-y-2">
+        <div className="mb-6 p-4 bg-muted/50 border rounded text-sm space-y-2">
           <p>
             <strong>FILL-IN:</strong> To have a question answered with a fill-in response, leave "possible
             answers" blank.
@@ -297,18 +328,18 @@ export default function ReportOptionsPage() {
         {/* Question List */}
         <div className="space-y-4">
           {questions.map((question, index) => (
-            <div key={index} className="border rounded-lg p-4 bg-gray-50">
+            <div key={question.id ?? `new-${index}`} className="border rounded-lg p-4 bg-muted/40">
               <div className="flex items-start gap-4">
                 {/* Question Number & Controls */}
                 <div className="flex flex-col items-center gap-1 pt-2">
-                  <span className="text-sm font-semibold text-blue-600">
+                  <span className="text-sm font-semibold text-primary">
                     Question #{question.question_number}
                   </span>
                   <div className="flex flex-col gap-1">
                     <button
                       onClick={() => moveQuestion(index, 'up')}
                       disabled={index === 0}
-                      className="p-1 hover:bg-gray-200 rounded disabled:opacity-30 disabled:cursor-not-allowed"
+                      className="p-1 hover:bg-muted rounded disabled:opacity-30 disabled:cursor-not-allowed"
                       title="Move up"
                     >
                       <ArrowUp className="h-4 w-4" />
@@ -316,10 +347,18 @@ export default function ReportOptionsPage() {
                     <button
                       onClick={() => moveQuestion(index, 'down')}
                       disabled={index === questions.length - 1}
-                      className="p-1 hover:bg-gray-200 rounded disabled:opacity-30 disabled:cursor-not-allowed"
+                      className="p-1 hover:bg-muted rounded disabled:opacity-30 disabled:cursor-not-allowed"
                       title="Move down"
                     >
                       <ArrowDown className="h-4 w-4" />
+                    </button>
+                    <button
+                      onClick={() => removeQuestion(index)}
+                      className="p-1 rounded text-destructive hover:bg-destructive/10"
+                      title="Remove question"
+                      aria-label={`Remove question ${question.question_number}`}
+                    >
+                      <Trash2 className="h-4 w-4" />
                     </button>
                   </div>
                 </div>
@@ -369,7 +408,7 @@ export default function ReportOptionsPage() {
         </div>
 
         {/* Add New Question Section */}
-        <div className="mt-8 p-6 border-2 border-blue-300 rounded-lg bg-blue-50">
+        <div className="mt-8 p-6 border border-brand-200 rounded-lg bg-brand-50/60">
           <h3 className="font-semibold mb-4">
             The client report form accommodates up to twenty questions. To add a new question to the survey,
             fill in the information below and then select 'save changes.' Once you add a new question and save
@@ -420,13 +459,13 @@ export default function ReportOptionsPage() {
 
       {/* Save Button */}
       <div className="flex justify-end gap-4">
-        <Button onClick={handleSaveChanges} disabled={!hasChanges} size="lg" className="px-8">
-          Save Changes
+        <Button onClick={handleSaveChanges} disabled={!hasChanges || saving} size="lg" className="px-8">
+          {saving ? 'Saving...' : 'Save changes'}
         </Button>
       </div>
 
       {hasChanges && (
-        <p className="text-sm text-orange-600 mt-2 text-right">You have unsaved changes</p>
+        <p className="text-sm text-primary mt-2 text-right">You have unsaved changes</p>
       )}
     </div>
   )

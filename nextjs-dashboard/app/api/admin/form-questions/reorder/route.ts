@@ -1,52 +1,59 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { requireAuth } from '@/lib/auth'
-import { createServerClient } from '@/lib/supabase/server'
-import { hasPermission } from '@/lib/roles'
+import { requirePermission, authErrorStatus } from '@/lib/auth'
+import { createAdminClient, createServerClient } from '@/lib/supabase-server'
+import { MAX_QUESTIONS, QuestionError, applyQuestionNumbers } from '../question-sync'
 
-// PUT /api/admin/form-questions/reorder - Bulk update question numbers for reordering
+// PUT /api/admin/form-questions/reorder - Bulk update question numbers
+// Body: { questions: [{ id: string, question_number: number }] }
 export async function PUT(request: NextRequest) {
-  let user
   try {
-    user = await requireAuth()
+    await requirePermission('EDIT_SYSTEM_SETTINGS')
   } catch (error) {
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+    return NextResponse.json({ error: 'Not allowed' }, { status: authErrorStatus(error) })
   }
 
   try {
-    const supabase = await createServerClient()
+    const supabase = createAdminClient() ?? (await createServerClient())
     if (!supabase) {
-      return NextResponse.json({ error: 'Database connection failed' }, { status: 500 })
+      return NextResponse.json({ error: 'Database connection failed' }, { status: 503 })
     }
 
-    // Check permissions
-    const userRole = user.role ?? ''
-    if (!hasPermission(userRole, 'EDIT_SYSTEM_SETTINGS')) {
-      return NextResponse.json({ error: 'Insufficient permissions' }, { status: 403 })
-    }
-
-    const body = await request.json()
-
-    // Validate that we have an array of {id, question_number} objects
-    if (!Array.isArray(body.questions)) {
+    const body = await request.json().catch(() => null)
+    const list = body?.questions
+    const valid =
+      Array.isArray(list) &&
+      list.length > 0 &&
+      list.length <= MAX_QUESTIONS &&
+      list.every(
+        (q: unknown) =>
+          !!q &&
+          typeof q === 'object' &&
+          typeof (q as { id?: unknown }).id === 'string' &&
+          Number.isInteger((q as { question_number?: unknown }).question_number)
+      )
+    if (!valid) {
       return NextResponse.json(
-        { error: 'Expected array of questions with id and question_number' },
+        { error: 'Expected { questions: [{ id, question_number }] } with 1-20 entries' },
         { status: 400 }
       )
     }
 
-    // Update each question's number
-    const updates = body.questions.map(async (q: { id: string; question_number: number }) => {
-      return supabase
-        .from('appointment_form_questions')
-        .update({ question_number: q.question_number })
-        .eq('id', q.id)
-    })
+    const targets = new Map<string, number>()
+    for (const q of list as { id: string; question_number: number }[]) {
+      if (targets.has(q.id)) {
+        return NextResponse.json({ error: 'The same question appears twice' }, { status: 400 })
+      }
+      targets.set(q.id, q.question_number)
+    }
 
-    await Promise.all(updates)
+    await applyQuestionNumbers(supabase, 'appointment_form_questions', targets)
 
     return NextResponse.json({ message: 'Questions reordered successfully' })
-  } catch (error: any) {
+  } catch (error) {
+    if (error instanceof QuestionError) {
+      return NextResponse.json({ error: error.message }, { status: error.status })
+    }
     console.error('PUT reorder error:', error)
-    return NextResponse.json({ error: error.message || 'Internal server error' }, { status: 500 })
+    return NextResponse.json({ error: 'Internal server error' }, { status: 500 })
   }
 }

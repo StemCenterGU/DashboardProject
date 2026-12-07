@@ -1,121 +1,163 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { requireAuth } from '@/lib/auth'
-import { createServerClient } from '@/lib/supabase/server'
-import { hasPermission } from '@/lib/roles'
+import { requirePermission, authErrorStatus } from '@/lib/auth'
+import { createAdminClient, createServerClient } from '@/lib/supabase-server'
+import {
+  MAX_QUESTIONS,
+  QuestionError,
+  syncQuestions,
+  validateQuestionList,
+} from './question-sync'
+
+const TABLE = 'appointment_form_questions'
+const VISIBILITY_OPTIONS = ['Normal Visibility', 'Administrators Only']
+
+// Authorization is enforced here, so the service client is used (no reliance on RLS)
+async function getDb() {
+  return createAdminClient() ?? (await createServerClient())
+}
+
+function appointmentFields(q: Record<string, unknown>, index: number) {
+  const visibility = typeof q.visibility === 'string' ? q.visibility : 'Normal Visibility'
+  if (!VISIBILITY_OPTIONS.includes(visibility)) {
+    throw new QuestionError(`Question #${index + 1} has an invalid visibility`)
+  }
+  const restrictions = q.schedule_restrictions ?? []
+  if (
+    !Array.isArray(restrictions) ||
+    restrictions.length > 500 ||
+    restrictions.some((s) => typeof s !== 'string' || s.length > 200)
+  ) {
+    throw new QuestionError(`Question #${index + 1} has invalid schedule restrictions`)
+  }
+  return {
+    visibility,
+    send_to_staff: q.send_to_staff === true,
+    schedule_restrictions: Array.from(new Set(restrictions as string[])),
+  }
+}
 
 // GET /api/admin/form-questions - Retrieve all questions ordered by number
-export async function GET(request: NextRequest) {
-  let user
+export async function GET() {
   try {
-    user = await requireAuth()
+    await requirePermission('EDIT_SYSTEM_SETTINGS')
   } catch (error) {
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+    return NextResponse.json({ error: 'Not allowed' }, { status: authErrorStatus(error) })
   }
 
   try {
-    const supabase = await createServerClient()
+    const supabase = await getDb()
     if (!supabase) {
-      return NextResponse.json({ error: 'Database connection failed' }, { status: 500 })
-    }
-
-    // Check permissions
-    const userRole = user.role ?? ''
-    if (!hasPermission(userRole, 'EDIT_SYSTEM_SETTINGS')) {
-      return NextResponse.json({ error: 'Insufficient permissions' }, { status: 403 })
+      return NextResponse.json({ error: 'Database connection failed' }, { status: 503 })
     }
 
     const { data: questions, error } = await supabase
-      .from('appointment_form_questions')
+      .from(TABLE)
       .select('*')
       .order('question_number', { ascending: true })
 
     if (error) {
       console.error('Error fetching form questions:', error)
-      return NextResponse.json({ error: error.message }, { status: 500 })
+      return NextResponse.json({ error: 'Failed to load questions' }, { status: 500 })
     }
 
-    return NextResponse.json({ questions })
-  } catch (error: any) {
+    return NextResponse.json({ questions: questions ?? [] })
+  } catch (error) {
     console.error('GET form questions error:', error)
-    return NextResponse.json({ error: error.message || 'Internal server error' }, { status: 500 })
+    return NextResponse.json({ error: 'Internal server error' }, { status: 500 })
   }
 }
 
-// POST /api/admin/form-questions - Create a new question
+// POST /api/admin/form-questions - Add one question at the end of the form
 export async function POST(request: NextRequest) {
-  let user
   try {
-    user = await requireAuth()
+    await requirePermission('EDIT_SYSTEM_SETTINGS')
   } catch (error) {
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+    return NextResponse.json({ error: 'Not allowed' }, { status: authErrorStatus(error) })
   }
 
   try {
-    const supabase = await createServerClient()
+    const supabase = await getDb()
     if (!supabase) {
-      return NextResponse.json({ error: 'Database connection failed' }, { status: 500 })
+      return NextResponse.json({ error: 'Database connection failed' }, { status: 503 })
     }
 
-    // Check permissions
-    const userRole = user.role ?? ''
-    if (!hasPermission(userRole, 'EDIT_SYSTEM_SETTINGS')) {
-      return NextResponse.json({ error: 'Insufficient permissions' }, { status: 403 })
+    const body = await request.json().catch(() => null)
+    const [question] = validateQuestionList([body], appointmentFields)
+
+    const { data: existing, error: existingError } = await supabase
+      .from(TABLE)
+      .select('question_number, question_text')
+    if (existingError) {
+      return NextResponse.json({ error: 'Failed to load questions' }, { status: 500 })
+    }
+    const rows = (existing ?? []) as { question_number: number; question_text: string }[]
+    if (rows.length >= MAX_QUESTIONS) {
+      return NextResponse.json({ error: `Maximum of ${MAX_QUESTIONS} questions reached` }, { status: 400 })
+    }
+    const text = String(question.fields.question_text).toLowerCase()
+    if (rows.some((r) => r.question_text?.trim().toLowerCase() === text)) {
+      return NextResponse.json({ error: 'A question with this text already exists' }, { status: 400 })
+    }
+    const used = new Set(rows.map((r) => r.question_number))
+    let number = Math.max(0, ...rows.map((r) => r.question_number)) + 1
+    if (number > MAX_QUESTIONS) {
+      number = 1
+      while (used.has(number)) number++
     }
 
-    const body = await request.json()
-
-    // Validate required fields
-    if (!body.question_text || body.question_number === undefined) {
-      return NextResponse.json(
-        { error: 'question_text and question_number are required' },
-        { status: 400 }
-      )
-    }
-
-    // Check max limit of 20 questions
-    const { count } = await supabase
-      .from('appointment_form_questions')
-      .select('*', { count: 'exact', head: true })
-
-    if (count && count >= 20) {
-      return NextResponse.json(
-        { error: 'Maximum of 20 questions reached' },
-        { status: 400 }
-      )
-    }
-
-    // Validate question_number is between 1 and 20
-    if (body.question_number < 1 || body.question_number > 20) {
-      return NextResponse.json(
-        { error: 'question_number must be between 1 and 20' },
-        { status: 400 }
-      )
-    }
-
-    const questionData = {
-      question_number: body.question_number,
-      question_text: body.question_text,
-      possible_answers: body.possible_answers || null,
-      is_required: body.is_required ?? false,
-      visibility: body.visibility || 'Normal Visibility',
-      send_to_staff: body.send_to_staff ?? false,
-      schedule_restrictions: body.schedule_restrictions || [],
-    }
-
-    const { data: question, error } = await supabase
-      .from('appointment_form_questions')
-      .insert(questionData)
+    const { data: created, error } = await supabase
+      .from(TABLE)
+      .insert({ ...question.fields, question_number: number })
       .select()
       .single()
 
     if (error) {
       console.error('Error creating form question:', error)
-      return NextResponse.json({ error: error.message }, { status: 500 })
+      return NextResponse.json({ error: 'Failed to create question' }, { status: 500 })
     }
 
-    return NextResponse.json({ question }, { status: 201 })
-  } catch (error: any) {
+    return NextResponse.json({ question: created }, { status: 201 })
+  } catch (error) {
+    if (error instanceof QuestionError) {
+      return NextResponse.json({ error: error.message }, { status: error.status })
+    }
     console.error('POST form questions error:', error)
-    return NextResponse.json({ error: error.message || 'Internal server error' }, { status: 500 })
+    return NextResponse.json({ error: 'Internal server error' }, { status: 500 })
+  }
+}
+
+// PUT /api/admin/form-questions - Save the whole form (edit, delete, add, reorder)
+// Body: { questions: [{ id?, question_text, possible_answers, is_required, visibility, send_to_staff, schedule_restrictions }] }
+export async function PUT(request: NextRequest) {
+  try {
+    await requirePermission('EDIT_SYSTEM_SETTINGS')
+  } catch (error) {
+    return NextResponse.json({ error: 'Not allowed' }, { status: authErrorStatus(error) })
+  }
+
+  try {
+    const supabase = await getDb()
+    if (!supabase) {
+      return NextResponse.json({ error: 'Database connection failed' }, { status: 503 })
+    }
+
+    const body = await request.json().catch(() => null)
+    const questions = validateQuestionList(body?.questions, appointmentFields)
+    await syncQuestions(supabase, TABLE, questions)
+
+    const { data, error } = await supabase
+      .from(TABLE)
+      .select('*')
+      .order('question_number', { ascending: true })
+    if (error) {
+      return NextResponse.json({ success: true, questions: null })
+    }
+    return NextResponse.json({ success: true, questions: data ?? [] })
+  } catch (error) {
+    if (error instanceof QuestionError) {
+      return NextResponse.json({ error: error.message }, { status: error.status })
+    }
+    console.error('PUT form questions error:', error)
+    return NextResponse.json({ error: 'Internal server error' }, { status: 500 })
   }
 }

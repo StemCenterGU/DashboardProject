@@ -5,11 +5,11 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
-import { ArrowUp, ArrowDown, Info } from 'lucide-react'
+import { ArrowUp, ArrowDown, Info, Trash2 } from 'lucide-react'
 import { toast } from 'sonner'
 
 interface RegistrationQuestion {
-  id?: number
+  id?: string
   question_number: number
   question_text: string
   possible_answers: string | null
@@ -70,61 +70,94 @@ const DEFAULT_QUESTIONS: RegistrationQuestion[] = [
   },
 ]
 
+const PRIMARY_PROGRAM_TEXT = 'primary major/program'
+const ADDITIONAL_PROGRAM_TEXT = 'additional major/program'
+
+function normalizeQuestions(raw: unknown): RegistrationQuestion[] {
+  if (!Array.isArray(raw)) return []
+  return raw.map((q: Partial<RegistrationQuestion>, index) => ({
+    id: q.id,
+    question_number: q.question_number ?? index + 1,
+    question_text: q.question_text ?? '',
+    possible_answers: q.possible_answers ?? null,
+    is_required: q.is_required === true,
+    display_on_appointment: q.display_on_appointment === true,
+  }))
+}
+
 export default function RegistrationFormsPage() {
-  const [questions, setQuestions] = useState<RegistrationQuestion[]>(DEFAULT_QUESTIONS)
+  const [questions, setQuestions] = useState<RegistrationQuestion[]>([])
   const [loading, setLoading] = useState(true)
+  const [loadError, setLoadError] = useState<string | null>(null)
+  const [saving, setSaving] = useState(false)
   const [hasChanges, setHasChanges] = useState(false)
+  const [usingDefaults, setUsingDefaults] = useState(false)
 
   // New question state
   const [newQuestion, setNewQuestion] = useState<RegistrationQuestion>({
-    question_number: 8,
+    question_number: 0,
     question_text: '',
     possible_answers: null,
     is_required: false,
     display_on_appointment: false,
   })
 
-  // Fetch programs from database on mount
-  useEffect(() => {
-    const fetchPrograms = async () => {
+  const loadQuestions = async () => {
+    setLoading(true)
+    setLoadError(null)
+    try {
+      const response = await fetch('/api/admin/registration-questions')
+      const data = await response.json().catch(() => ({}))
+      if (!response.ok) {
+        throw new Error(data.error || 'Failed to load registration questions')
+      }
+      const saved = normalizeQuestions(data.questions)
+
+      if (saved.length > 0) {
+        setQuestions(saved)
+        setUsingDefaults(false)
+        setHasChanges(false)
+        return
+      }
+
+      // Nothing saved yet: start from the defaults, with major lists from the programs tables
+      let defaults = DEFAULT_QUESTIONS.map((q) => ({ ...q }))
       try {
-        // Fetch both Primary and Additional programs lists
         const [primaryResponse, additionalResponse] = await Promise.all([
           fetch('/api/admin/programs?type=primary'),
-          fetch('/api/admin/programs?type=additional')
+          fetch('/api/admin/programs?type=additional'),
         ])
-
         if (primaryResponse.ok && additionalResponse.ok) {
           const primaryData = await primaryResponse.json()
           const additionalData = await additionalResponse.json()
-
-          // Update questions with respective programs lists
-          const updatedQuestions = questions.map((q, index) => {
-            if (index === 2) { // Question 3: Primary Major/Program
-              return {
-                ...q,
-                possible_answers: primaryData.programsList
-              }
-            } else if (index === 3) { // Question 4: Additional Major/Program
-              return {
-                ...q,
-                possible_answers: additionalData.programsList
-              }
+          defaults = defaults.map((q) => {
+            const key = q.question_text.toLowerCase()
+            if (key === PRIMARY_PROGRAM_TEXT && primaryData.programsList) {
+              return { ...q, possible_answers: primaryData.programsList }
+            }
+            if (key === ADDITIONAL_PROGRAM_TEXT && additionalData.programsList) {
+              return { ...q, possible_answers: additionalData.programsList }
             }
             return q
           })
-
-          setQuestions(updatedQuestions)
         }
       } catch (error) {
         console.error('Error fetching programs:', error)
-        toast.error('Failed to load programs list')
-      } finally {
-        setLoading(false)
       }
+      setQuestions(defaults)
+      setUsingDefaults(true)
+      setHasChanges(true)
+    } catch (error) {
+      console.error('Error loading registration questions:', error)
+      setLoadError(error instanceof Error ? error.message : 'Failed to load registration questions')
+    } finally {
+      setLoading(false)
     }
+  }
 
-    fetchPrograms()
+  useEffect(() => {
+    loadQuestions()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
   const updateQuestion = (index: number, updates: Partial<RegistrationQuestion>) => {
@@ -144,18 +177,28 @@ export default function RegistrationFormsPage() {
     updated[index] = updated[newIndex]
     updated[newIndex] = temp
 
-    // Update question numbers
-    updated.forEach((q, i) => {
-      q.question_number = i + 1
-    })
+    setQuestions(updated.map((q, i) => ({ ...q, question_number: i + 1 })))
+    setHasChanges(true)
+  }
 
-    setQuestions(updated)
+  const removeQuestion = (index: number) => {
+    const q = questions[index]
+    const warning = q.id
+      ? 'Delete this question? Answers students already gave to it will be deleted when you save.'
+      : 'Remove this question?'
+    if (!confirm(warning)) return
+    setQuestions(questions.filter((_, i) => i !== index).map((item, i) => ({ ...item, question_number: i + 1 })))
     setHasChanges(true)
   }
 
   const addNewQuestion = () => {
-    if (!newQuestion.question_text.trim()) {
+    const text = newQuestion.question_text.trim()
+    if (!text) {
       toast.error('Question text is required')
+      return
+    }
+    if (questions.some((q) => q.question_text.trim().toLowerCase() === text.toLowerCase())) {
+      toast.error('A question with this text already exists')
       return
     }
 
@@ -166,6 +209,7 @@ export default function RegistrationFormsPage() {
 
     const questionToAdd = {
       ...newQuestion,
+      question_text: text,
       question_number: questions.length + 1,
     }
 
@@ -178,30 +222,64 @@ export default function RegistrationFormsPage() {
       display_on_appointment: false,
     })
     setHasChanges(true)
-    toast.success('Question added. Click "Save Changes" to persist.')
+    toast.success('Question added. Select "Save changes" to keep it.')
   }
 
   const handleSaveChanges = async () => {
-    try {
-      // TODO: Implement API call to save registration questions
-      // const response = await fetch('/api/admin/registration-questions', {
-      //   method: 'PUT',
-      //   headers: { 'Content-Type': 'application/json' },
-      //   body: JSON.stringify({ questions }),
-      // })
+    if (saving) return
+    const emptyIndex = questions.findIndex((q) => !q.question_text.trim())
+    if (emptyIndex !== -1) {
+      toast.error(`Question #${emptyIndex + 1} needs question text`)
+      return
+    }
 
-      toast.success('Changes saved successfully')
+    setSaving(true)
+    try {
+      const response = await fetch('/api/admin/registration-questions', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          questions: questions.map((q) => ({
+            id: q.id,
+            question_text: q.question_text,
+            possible_answers: q.possible_answers,
+            is_required: q.is_required,
+            display_on_appointment: q.display_on_appointment,
+          })),
+        }),
+      })
+      const data = await response.json().catch(() => ({}))
+      if (!response.ok) {
+        throw new Error(data.error || 'Failed to save changes')
+      }
+
+      toast.success('Changes saved')
+      setQuestions(normalizeQuestions(data.questions))
+      setUsingDefaults(false)
       setHasChanges(false)
     } catch (error) {
       console.error('Error saving changes:', error)
-      toast.error('Failed to save changes')
+      toast.error(error instanceof Error ? error.message : 'Failed to save changes')
+    } finally {
+      setSaving(false)
     }
   }
 
   if (loading) {
     return (
       <div className="p-6">
-        <p className="text-center text-gray-500">Loading registration form configuration...</p>
+        <p className="text-center text-muted-foreground">Loading registration form configuration...</p>
+      </div>
+    )
+  }
+
+  if (loadError) {
+    return (
+      <div className="p-6 text-center space-y-3">
+        <p className="text-destructive">{loadError}</p>
+        <Button variant="outline" onClick={loadQuestions}>
+          Try again
+        </Button>
       </div>
     )
   }
@@ -210,34 +288,25 @@ export default function RegistrationFormsPage() {
     <div className="p-6 max-w-7xl mx-auto">
       {/* Header */}
       <div className="mb-6">
-        <p className="text-sm text-gray-600 mb-4">
-          <strong>Use the options below to configure the questions asked on the registration form.</strong>{' '}
-          The registration form collects demographic information when a client registers for an account.{' '}
-          <strong>Have questions?</strong> More information is available{' '}
-          <a href="#" className="text-blue-600 underline">
-            in the manual
-          </a>
-          .
+        <h1 className="text-3xl font-bold">Registration Form Setup</h1>
+        <p className="text-sm text-muted-foreground mt-2">
+          Configure the questions asked when a client registers for an account. The registration form
+          collects demographic information once.
         </p>
+        {usingDefaults && (
+          <p className="mt-4 rounded-md border border-brand-200 bg-brand-50 p-3 text-sm text-brand-800">
+            No registration questions are saved yet. The default questions are shown below; select
+            &quot;Save changes&quot; to use them.
+          </p>
+        )}
       </div>
 
       {/* Registration Form Questions */}
-      <div className="mb-8 p-6 border rounded-lg bg-white">
+      <div className="mb-8 p-6 border rounded-lg bg-card">
         <h2 className="text-xl font-semibold mb-2">Registration Form Questions</h2>
 
-        {/* Info Box */}
-        <div className="mb-6 p-4 bg-yellow-50 border border-yellow-200 rounded">
-          <p className="text-sm font-semibold mb-2">
-            Considering making major revisions to your form questions, answers, and answer types?{' '}
-            <a href="#" className="text-blue-600 underline">
-              Visit our manual
-            </a>{' '}
-            to view our recommendations.
-          </p>
-        </div>
-
         {/* Instructions */}
-        <div className="mb-6 p-4 bg-gray-50 border rounded text-sm space-y-2">
+        <div className="mb-6 p-4 bg-muted/50 border rounded text-sm space-y-2">
           <p>
             <strong>FILL-IN:</strong> To have a question answered with a fill-in response, leave "possible
             answers" blank.
@@ -269,18 +338,18 @@ export default function RegistrationFormsPage() {
         {/* Question List */}
         <div className="space-y-4">
           {questions.map((question, index) => (
-            <div key={index} className="border rounded-lg p-4 bg-gray-50">
+            <div key={question.id ?? `new-${index}`} className="border rounded-lg p-4 bg-muted/40">
               <div className="flex items-start gap-4">
                 {/* Question Number & Controls */}
                 <div className="flex flex-col items-center gap-1 pt-2">
-                  <span className="text-sm font-semibold text-blue-600">
+                  <span className="text-sm font-semibold text-primary">
                     Question #{question.question_number}
                   </span>
                   <div className="flex flex-col gap-1">
                     <button
                       onClick={() => moveQuestion(index, 'up')}
                       disabled={index === 0}
-                      className="p-1 hover:bg-gray-200 rounded disabled:opacity-30 disabled:cursor-not-allowed"
+                      className="p-1 hover:bg-muted rounded disabled:opacity-30 disabled:cursor-not-allowed"
                       title="Move up"
                     >
                       <ArrowUp className="h-4 w-4" />
@@ -288,10 +357,18 @@ export default function RegistrationFormsPage() {
                     <button
                       onClick={() => moveQuestion(index, 'down')}
                       disabled={index === questions.length - 1}
-                      className="p-1 hover:bg-gray-200 rounded disabled:opacity-30 disabled:cursor-not-allowed"
+                      className="p-1 hover:bg-muted rounded disabled:opacity-30 disabled:cursor-not-allowed"
                       title="Move down"
                     >
                       <ArrowDown className="h-4 w-4" />
+                    </button>
+                    <button
+                      onClick={() => removeQuestion(index)}
+                      className="p-1 rounded text-destructive hover:bg-destructive/10"
+                      title="Remove question"
+                      aria-label={`Remove question ${question.question_number}`}
+                    >
+                      <Trash2 className="h-4 w-4" />
                     </button>
                   </div>
                 </div>
@@ -337,7 +414,7 @@ export default function RegistrationFormsPage() {
                   <div>
                     <Label className="text-xs flex items-center gap-1">
                       Display on Appointment?{' '}
-                      <span title="Show this data to tutors on appointment details"><Info className="h-3 w-3 text-gray-400" /></span>
+                      <span title="Show this data to tutors on appointment details"><Info className="h-3 w-3 text-muted-foreground" /></span>
                     </Label>
                     <Select
                       value={question.display_on_appointment ? 'Yes' : 'No'}
@@ -361,7 +438,7 @@ export default function RegistrationFormsPage() {
         </div>
 
         {/* Add New Question Section */}
-        <div className="mt-8 p-6 border-2 border-blue-300 rounded-lg bg-blue-50">
+        <div className="mt-8 p-6 border border-brand-200 rounded-lg bg-brand-50/60">
           <h3 className="font-semibold mb-4">
             The registration form accommodates up to twenty questions. To add a new question to the
             registration form, fill in the information below and then select 'save changes.' Once you add a
@@ -406,7 +483,7 @@ export default function RegistrationFormsPage() {
             <div>
               <Label className="flex items-center gap-1">
                 Display on Appointment?{' '}
-                <span title="Show this data to tutors"><Info className="h-3 w-3 text-gray-400" /></span>
+                <span title="Show this data to tutors"><Info className="h-3 w-3 text-muted-foreground" /></span>
               </Label>
               <Select
                 value={newQuestion.display_on_appointment ? 'Yes' : 'No'}
@@ -432,13 +509,13 @@ export default function RegistrationFormsPage() {
 
       {/* Save Button */}
       <div className="flex justify-end gap-4">
-        <Button onClick={handleSaveChanges} disabled={!hasChanges} size="lg" className="px-8">
-          Save Changes
+        <Button onClick={handleSaveChanges} disabled={!hasChanges || saving} size="lg" className="px-8">
+          {saving ? 'Saving...' : 'Save changes'}
         </Button>
       </div>
 
       {hasChanges && (
-        <p className="text-sm text-orange-600 mt-2 text-right">You have unsaved changes</p>
+        <p className="text-sm text-primary mt-2 text-right">You have unsaved changes</p>
       )}
     </div>
   )

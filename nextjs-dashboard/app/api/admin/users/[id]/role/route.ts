@@ -1,77 +1,77 @@
 /**
  * PUT /api/admin/users/[id]/role
- * Update a user's role (Admin only)
+ * Update a user's role
  *
  * Body: { role: string }
  *
  * Security:
- * - Only admins can change roles
- * - Admin cannot change their own role (safety check)
- * - Role must be valid
+ * - Only full-access roles (admin, project manager) can change roles
+ * - Nobody can change their own role
+ * - Role must be one of the defined roles
  */
 
 import { NextRequest, NextResponse } from 'next/server'
-import { requireFullAccess } from '@/lib/auth'
-import { createServerClient, createAdminClient } from '@/lib/supabase-server'
+import { requireFullAccess, authErrorStatus, type User } from '@/lib/auth'
+import { createAdminClient } from '@/lib/supabase-server'
 import { ALL_ROLES, isValidRole } from '@/lib/roles'
 
 export const dynamic = 'force-dynamic'
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 export async function PUT(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
+  let adminUser: User
   try {
-    // 1. Require admin authentication
-    const adminUser = await requireFullAccess()
+    adminUser = await requireFullAccess()
+  } catch (error) {
+    return NextResponse.json(
+      { error: 'Admin or project manager role required' },
+      { status: authErrorStatus(error) }
+    )
+  }
 
-    // 2. Get admin client (bypasses RLS for admin operations)
+  try {
     const adminClient = createAdminClient()
     if (!adminClient) {
-      return NextResponse.json(
-        { error: 'Admin client not available' },
-        { status: 500 }
-      )
+      return NextResponse.json({ error: 'Admin client not available' }, { status: 503 })
     }
 
-    // 3. Parse request
     const { id: targetUserId } = await params
-    const { role: newRole } = await request.json()
-
-    // 4. Validate new role
-    if (!newRole || !isValidRole(newRole)) {
-      return NextResponse.json(
-        {
-          error: 'Invalid role',
-          validRoles: ALL_ROLES,
-        },
-        { status: 400 }
-      )
+    if (!UUID_RE.test(targetUserId)) {
+      return NextResponse.json({ error: 'User not found' }, { status: 404 })
     }
 
-    // 5. Safety check: Prevent admin from changing their own role
+    const body = await request.json().catch(() => null)
+    const newRole = body?.role
+    if (typeof newRole !== 'string' || !isValidRole(newRole)) {
+      return NextResponse.json({ error: 'Invalid role', validRoles: ALL_ROLES }, { status: 400 })
+    }
+
     if (targetUserId === adminUser.user_id) {
-      return NextResponse.json(
-        { error: 'You cannot change your own role' },
-        { status: 400 }
-      )
+      return NextResponse.json({ error: 'You cannot change your own role' }, { status: 400 })
     }
 
-    // 6. Check if target user exists
     const { data: targetUser, error: fetchError } = await adminClient
       .from('users')
       .select('user_id, email, full_name, role')
       .eq('user_id', targetUserId)
-      .single()
+      .maybeSingle()
 
-    if (fetchError || !targetUser) {
-      return NextResponse.json(
-        { error: 'User not found' },
-        { status: 404 }
-      )
+    if (fetchError) {
+      console.error('Failed to load user for role change:', fetchError)
+      return NextResponse.json({ error: 'Failed to load user' }, { status: 500 })
+    }
+    if (!targetUser) {
+      return NextResponse.json({ error: 'User not found' }, { status: 404 })
     }
 
-    // 7. Update user's role using admin client
+    if (targetUser.role === newRole) {
+      return NextResponse.json({ success: true, message: 'Role unchanged', user: targetUser })
+    }
+
     const { data: updatedUser, error: updateError } = await adminClient
       .from('users')
       .update({ role: newRole, updated_at: new Date().toISOString() })
@@ -81,41 +81,20 @@ export async function PUT(
 
     if (updateError) {
       console.error('Failed to update user role:', updateError)
-      return NextResponse.json(
-        { error: 'Failed to update role', details: updateError.message },
-        { status: 500 }
-      )
+      return NextResponse.json({ error: 'Failed to update role' }, { status: 500 })
     }
 
-    // 8. Log the role change
     console.log(
       `[ADMIN] User ${adminUser.email} changed role of ${targetUser.email} from ${targetUser.role} to ${newRole}`
     )
 
-    // 9. Return success with updated user
     return NextResponse.json({
       success: true,
       message: `Role updated from ${targetUser.role} to ${newRole}`,
       user: updatedUser,
     })
-
-  } catch (error: any) {
+  } catch (error) {
     console.error('Error in PUT /api/admin/users/[id]/role:', error)
-
-    if (error.message === 'Authentication required') {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-    }
-
-    if (error.message.includes('permissions')) {
-      return NextResponse.json(
-        { error: 'Forbidden - Admin access required' },
-        { status: 403 }
-      )
-    }
-
-    return NextResponse.json(
-      { error: 'Internal server error', details: error.message },
-      { status: 500 }
-    )
+    return NextResponse.json({ error: 'Internal server error' }, { status: 500 })
   }
 }

@@ -18,12 +18,12 @@ export async function GET(request: NextRequest) {
 
     if (error) {
       console.error('Error fetching registration questions:', error)
-      return NextResponse.json({ error: error.message }, { status: 500 })
+      return NextResponse.json({ error: 'Failed to load questions' }, { status: 500 })
     }
 
     return NextResponse.json({ questions })
-  } catch (error: any) {
+  } catch (error) {
     console.error('GET registration questions error:', error)
-    return NextResponse.json({ error: error.message || 'Internal server error' }, { status: 500 })
+    return NextResponse.json({ error: 'Internal server error' }, { status: 500 })
   }
 }
