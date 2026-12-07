@@ -112,3 +112,4 @@ logs/
 static/snapshots/ 
 static/snapshots/*
 .venv/
+.gstack/
