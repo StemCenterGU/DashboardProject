@@ -9,14 +9,13 @@ import { BarChart3, TrendingUp, Users, Calendar, Loader2, AlertCircle, Filter, X
 import { useState, useEffect, useRef } from "react"
 import { PredictiveAnalytics } from "@/components/predictive-analytics"
 import { StatsCard } from "@/components/dashboard"
+import { ShareMeter, RankedShares, readableLabel } from "@/components/analytics/share-views"
 import { UtilizationView, StudentsView, CourseCoverageView, TutorActivityView, TopicsView } from "@/components/analytics/insight-views"
 import {
   BarChart,
   Bar,
   LineChart,
   Line,
-  PieChart,
-  Pie,
   Cell,
   XAxis,
   YAxis,
@@ -85,16 +84,10 @@ interface InstructorOption {
 // Single-hue theme: Gannon maroon, sequential shades for categories, neutral for "other"
 const PRIMARY = '#722a39'
 const COLORS = ['#722a39', '#a14a5b', '#c06f7e', '#d9a0aa', '#ebc9cf']
-const NEUTRAL = '#78716c'
 const GRID_COLOR = '#e7e5e4'
 const AXIS_COLOR = '#78716c'
 const AXIS_TICK = { fill: AXIS_COLOR, fontSize: 12 }
 const TOOLTIP_STYLE = { backgroundColor: '#ffffff', border: '1px solid #e7e5e4', borderRadius: 6, fontSize: 12 }
-
-/** Color for the i-th slice/bar of a categorical chart; anything past the palette is neutral. */
-function seriesColor(index: number) {
-  return index < COLORS.length ? COLORS[index] : NEUTRAL
-}
 
 /** Heatmap cell color: sequential brand-50 -> brand-800 */
 const HEAT_SCALE = ['#fbf4f5', '#f5e4e7', '#ebc9cf', '#d9a0aa', '#c06f7e', '#a14a5b', '#883646', '#722a39', '#5c2230']
@@ -114,6 +107,9 @@ function daysAgo(n: number) {
   d.setDate(d.getDate() - n)
   return localDate(d)
 }
+
+/** Label the analytics API uses for appointments without a course */
+const NO_COURSE_LABEL = 'No course'
 
 const PHASE3_ML_CHARTS = ['extended_forecast', 'course_demand', 'capacity_planning', 'tutor_workload', 'peak_hours_enhanced']
 const COMPARISON_CHARTS = ['time_period_comparison', 'tutor_comparison', 'course_comparison']
@@ -159,7 +155,7 @@ export default function ChartsPage() {
   const [summaryStats, setSummaryStats] = useState<SummaryStats | null>(null)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const [courseViewType, setCourseViewType] = useState<"pie" | "bar" | "table">("bar")
+  const [courseViewType, setCourseViewType] = useState<"bar" | "table">("bar")
   const [filtersOpen, setFiltersOpen] = useState(false)
   const [exporting, setExporting] = useState<string | null>(null)
   const [autoRefresh, setAutoRefresh] = useState(false)
@@ -674,8 +670,9 @@ export default function ChartsPage() {
   const getCoursePopularityData = () => {
     if (!chartData || selectedChart !== 'course_popularity') return []
     
-    const total = chartData.summary?.total || 0
-    return rechartsData
+    const recorded = rechartsData.filter(item => item.fullName !== NO_COURSE_LABEL)
+    const total = recorded.reduce((sum, item) => sum + item.value, 0)
+    return recorded
       .map(item => ({
         ...item,
         percentage: total > 0 ? ((item.value / total) * 100).toFixed(1) : '0.0'
@@ -684,6 +681,10 @@ export default function ChartsPage() {
   }
 
   const courseData = getCoursePopularityData()
+  /** Appointments with no course recorded (shown as a note, not ranked as a course) */
+  const noCourseCount = selectedChart === 'course_popularity'
+    ? rechartsData.find(item => item.fullName === NO_COURSE_LABEL)?.value ?? 0
+    : 0
 
   // Clear all filters
   const clearFilters = () => {
@@ -725,8 +726,8 @@ export default function ChartsPage() {
 
   const isHorizontalBarChart = ['appointments_per_tutor', 'hours_per_tutor', 'instructor_analytics'].includes(selectedChart)
     || (selectedChart === 'course_popularity' && courseViewType === 'bar')
-  const isPieChart = ['appointments_by_status', 'online_vs_inperson', 'walk_in_analytics', 'missed_noshow_analytics'].includes(selectedChart)
-    || (selectedChart === 'course_popularity' && courseViewType === 'pie')
+  /** Part-to-whole charts, drawn as a meter (two parts) or ranked bars (statuses) */
+  const isShareChart = ['appointments_by_status', 'online_vs_inperson', 'walk_in_analytics', 'missed_noshow_analytics'].includes(selectedChart)
   const valueLabel = selectedChart === 'hours_per_tutor' ? 'Hours' : 'Appointments'
 
   /** Hourly chart: trim the empty hours before the first and after the last appointment */
@@ -783,56 +784,24 @@ export default function ChartsPage() {
             </table>
           </div>
           <p className="text-center text-sm text-muted-foreground">
-            {chartData?.summary?.total || 0} appointments across {courseData.length} courses
+            {courseData.reduce((sum, c) => sum + c.value, 0)} appointments across {courseData.length} courses
+            {noCourseCount > 0 && `; ${noCourseCount} more have no course recorded`}
           </p>
         </div>
       )
     }
 
-    if (isPieChart) {
-      const pieData = selectedChart === 'course_popularity' ? courseData : rechartsData.filter(d => d.value > 0)
-      const pieTotal = pieData.reduce((sum, d) => sum + d.value, 0)
-      return (
-        <div className="h-[340px]">
-          <ResponsiveContainer width="100%" height="100%">
-            <PieChart>
-              <Pie
-                data={pieData}
-                cx="50%"
-                cy="45%"
-                outerRadius={110}
-                innerRadius={selectedChart === 'course_popularity' ? 0 : 55}
-                dataKey="value"
-                nameKey="fullName"
-                stroke="#ffffff"
-                strokeWidth={2}
-                isAnimationActive={false}
-              >
-                {pieData.map((entry, index) => (
-                  <Cell key={entry.fullName} fill={seriesColor(index)} />
-                ))}
-              </Pie>
-              <Tooltip
-                contentStyle={TOOLTIP_STYLE}
-                formatter={(value: any, _name: any, props: any) => {
-                  const share = pieTotal > 0 ? ((Number(value) / pieTotal) * 100).toFixed(1) : '0.0'
-                  return [`${value} (${share}%)`, props?.payload?.fullName]
-                }}
-              />
-              <Legend
-                wrapperStyle={{ fontSize: 12, color: AXIS_COLOR }}
-                formatter={(value: any) => String(value).length > 28 ? `${String(value).slice(0, 28)}...` : value}
-              />
-            </PieChart>
-          </ResponsiveContainer>
-        </div>
-      )
+    if (isShareChart) {
+      const parts = rechartsData.map(d => ({ label: readableLabel(d.fullName), value: d.value }))
+      if (selectedChart === 'appointments_by_status' || parts.length !== 2) return <RankedShares parts={parts} />
+      return <ShareMeter parts={[parts[0], parts[1]]} />
     }
 
     if (isHorizontalBarChart) {
       const barData = selectedChart === 'course_popularity' ? courseData : rechartsData
       const height = Math.max(300, barData.length * 28 + 40)
       return (
+        <div className="space-y-3">
         <div className="max-h-[560px] overflow-y-auto">
           <div style={{ height }}>
             <ResponsiveContainer width="100%" height="100%">
@@ -850,6 +819,12 @@ export default function ChartsPage() {
               </BarChart>
             </ResponsiveContainer>
           </div>
+        </div>
+        {selectedChart === 'course_popularity' && noCourseCount > 0 && (
+          <p className="text-center text-sm text-muted-foreground">
+            Not shown: {noCourseCount} appointments with no course recorded.
+          </p>
+        )}
         </div>
       )
     }
@@ -1964,7 +1939,7 @@ export default function ChartsPage() {
               <div className="flex items-center gap-2">
                 {selectedChart === 'course_popularity' && (
                   <div className="flex gap-1" role="group" aria-label="Course view">
-                    {(['bar', 'pie', 'table'] as const).map(view => (
+                    {(['bar', 'table'] as const).map(view => (
                       <Button
                         key={view}
                         variant={courseViewType === view ? 'default' : 'outline'}
