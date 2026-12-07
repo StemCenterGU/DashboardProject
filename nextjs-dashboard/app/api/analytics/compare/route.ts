@@ -115,9 +115,11 @@ export async function GET(request: NextRequest) {
 
       const { data: courses } = await supabase
         .from('courses')
-        .select('course_id, course_name, course_code')
-        .in('course_id', uniqueIds)
-      const courseMap = new Map((courses || []).map((c: any) => [c.course_id, c]))
+        .select('id, name, code') // courses columns are id / code / name
+        .in('id', uniqueIds.map(Number).filter(Number.isInteger))
+      const courseMap = new Map(
+        (courses || []).map((c: any) => [String(c.id), { course_name: c.name, course_code: c.code }])
+      )
 
       const comparisons = await Promise.all(
         uniqueIds.map(async courseId => {

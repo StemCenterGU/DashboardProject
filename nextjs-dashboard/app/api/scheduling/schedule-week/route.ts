@@ -69,7 +69,8 @@ export async function GET(request: NextRequest) {
         .select("appointment_id, tutor_id, tutor_name, appointment_date, start_time, end_time, status, is_online, is_walk_in, student_name, student_email, course_name, course_code, notes")
         .gte("appointment_date", startStr)
         .lte("appointment_date", endStr),
-      supabase.from("courses").select("course_id, course_code, course_name").eq("active", true).order("course_name"),
+      // courses columns are id / code / name
+      supabase.from("courses").select("id, code, name").order("name"),
       courseCode
         ? supabase
           .from("tutor_courses")
@@ -117,7 +118,11 @@ export async function GET(request: NextRequest) {
     }
     const availability = availabilityRes.data || []
     const appointments = appointmentsRes.data || []
-    const courses = coursesRes.data || []
+    const courses = ((coursesRes.data || []) as { id: number; code: string | null; name: string | null }[]).map((c) => ({
+      course_id: String(c.id),
+      course_code: c.code,
+      course_name: c.name,
+    }))
 
     type SlotStatus = "available" | "booked"
     interface AppointmentDetail {
