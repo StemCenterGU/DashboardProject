@@ -105,9 +105,15 @@ async function main() {
         .eq('user_id', authUser.id)
         .maybeSingle()
       if (!linked) {
-        const { error: tutorError } = await supabase
+        let { error: tutorError } = await supabase
           .from('tutors')
           .insert({ tutor_name: account.name, username: account.slug, user_id: authUser.id })
+        // tutor_name is unique: if a real tutor already uses this name, don't touch it
+        if (tutorError && tutorError.code === '23505') {
+          ;({ error: tutorError } = await supabase
+            .from('tutors')
+            .insert({ tutor_name: `${account.name} (QA)`, username: `${account.slug}-qa`, user_id: authUser.id }))
+        }
         if (tutorError) {
           console.error(`❌ ${email} tutors row: ${tutorError.message}`)
           process.exit(1)
